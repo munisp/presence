@@ -5406,6 +5406,588 @@ paths:
         "404": { description: Unknown circle. }
         "409": { description: The circle is not disputed, or the recipient defaulted. }
         "503": { description: Wallet rail disabled (AMD-PAY-15). }
+  /v1/estates:
+    post:
+      summary: Register an estate (AMD-EST-01)
+      description: >-
+        Estate and compound management: the caller becomes the manager of
+        a resident community. The name is bounded plain text (1..120
+        chars, rendered as text only). No value moves — the caller must be
+        KYC-verified.
+      parameters: [{ $ref: "#/components/parameters/IdempotencyKey" }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [name]
+              additionalProperties: false
+              properties:
+                name:
+                  type: string
+                  minLength: 1
+                  maxLength: 120
+                  description: Bounded plain text; rendered as text only.
+      responses:
+        "201": { description: Created; returns the estate id. }
+        "400": { description: Invalid body. }
+        "403": { description: KYC required. }
+        "422": { description: Invalid name. }
+  /v1/estates/mine:
+    get:
+      summary: List my estates (AMD-EST-01)
+      description: >-
+        The estates the caller manages or belongs to, newest first. RLS
+        enforces it.
+      responses:
+        "200": { description: The caller's estates. }
+  /v1/estates/open:
+    get:
+      summary: Browse open estates (AMD-EST-01)
+      description: >-
+        Estates accepting residents, newest first — the join surface. RLS
+        limits the read to estates in the open state.
+      responses:
+        "200": { description: Open estates. }
+  /v1/estates/{estateId}:
+    get:
+      summary: Read one estate (AMD-EST-01/06)
+      description: >-
+        Open estates are previewable; everything else is
+        member-or-manager-or-moderator. Returns the estate, the roster and
+        the append-only event stream, oldest first. A read outside the
+        policy answers 404 — estate existence is never leaked.
+      parameters:
+        - name: estateId
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        "200": { description: The estate, roster and events. }
+        "404": { description: Unknown estate, or the caller may not read it. }
+  /v1/estates/{estateId}/join:
+    post:
+      summary: Join an open estate (AMD-EST-01)
+      description: >-
+        The caller joins (or rejoins after removal) as a resident with a
+        bounded unit label. The caller must be KYC-verified; blocks do not
+        gate membership — an estate is a community record. No value moves.
+      parameters:
+        - name: estateId
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+        - { $ref: "#/components/parameters/IdempotencyKey" }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [unitLabel]
+              additionalProperties: false
+              properties:
+                unitLabel:
+                  type: string
+                  minLength: 1
+                  maxLength: 64
+      responses:
+        "201": { description: Joined. }
+        "400": { description: Invalid body. }
+        "403": { description: KYC required. }
+        "404": { description: Unknown estate. }
+        "409": { description: Already a member, or the estate is not open. }
+        "422": { description: Invalid unit label. }
+  /v1/estates/{estateId}/leave:
+    post:
+      summary: Leave an estate (AMD-EST-01)
+      description: >-
+        The caller removes themselves. Held due payments are unaffected —
+        they resolve through collect/dispute independently of membership
+        state.
+      parameters:
+        - name: estateId
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+        - { $ref: "#/components/parameters/IdempotencyKey" }
+      responses:
+        "200": { description: Left. }
+        "403": { description: No caller. }
+        "404": { description: Unknown estate. }
+        "409": { description: Not a member, or already removed. }
+  /v1/estates/{estateId}/members/{userId}/remove:
+    post:
+      summary: Remove a member (AMD-EST-01)
+      description: >-
+        Manager-only. The row flips to removed — append-only, never
+        deleted. The manager cannot be removed: the role lives on the
+        estate, not the roster.
+      parameters:
+        - name: estateId
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+        - name: userId
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+        - { $ref: "#/components/parameters/IdempotencyKey" }
+      responses:
+        "200": { description: Removed. }
+        "403": { description: The caller is not the manager. }
+        "404": { description: Unknown estate. }
+        "409": { description: Not a member, already removed, or the manager. }
+  /v1/estates/{estateId}/close:
+    post:
+      summary: Close an estate (AMD-EST-01)
+      description: >-
+        Manager-only, one-way. The roster freezes; held due payments still
+        resolve through collect/dispute; passes, bookings and notices
+        stop. No value moves.
+      parameters:
+        - name: estateId
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+        - { $ref: "#/components/parameters/IdempotencyKey" }
+      responses:
+        "200": { description: Closed. }
+        "403": { description: The caller is not the manager. }
+        "404": { description: Unknown estate. }
+        "409": { description: The estate is not open. }
+  /v1/estates/{estateId}/dues:
+    post:
+      summary: Open a due period (AMD-EST-02)
+      description: >-
+        Manager-only. A bounded label (1..32 chars, unique per estate) and
+        an amount riding the AMD-PAY-05 ceiling. Terms are immutable from
+        here. No value moves.
+      parameters:
+        - name: estateId
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+        - { $ref: "#/components/parameters/IdempotencyKey" }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [label, amountMinor]
+              additionalProperties: false
+              properties:
+                label:
+                  type: string
+                  minLength: 1
+                  maxLength: 32
+                amountMinor:
+                  type: integer
+                  minimum: 1
+                  maximum: 5000000
+                  description: The due amount in minor units (NGN only).
+      responses:
+        "201": { description: Created; returns the period id. }
+        "400": { description: Invalid body. }
+        "403": { description: The caller is not the manager. }
+        "404": { description: Unknown estate. }
+        "409": { description: The estate is closed, or the label is taken. }
+        "422": { description: Invalid label or amount. }
+    get:
+      summary: List due periods (AMD-EST-02)
+      description: >-
+        The estate's due periods, newest first. Member-or-manager read;
+        RLS enforces it.
+      parameters:
+        - name: estateId
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        "200": { description: The due periods. }
+  /v1/estates/dues/{periodId}/pay:
+    post:
+      summary: Pay a due (AMD-EST-02)
+      description: >-
+        The member's wallet hold IS the payment (AMD-PAY-12). One payment
+        per member per period — a retry answers already_paid, never a
+        second hold.
+      parameters:
+        - name: periodId
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+        - { $ref: "#/components/parameters/IdempotencyKey" }
+      responses:
+        "201": { description: Paid; returns the payment id. }
+        "403": { description: KYC required. }
+        "404": { description: Unknown period. }
+        "409": { description: Already paid, not an active member, or the period/estate is closed. }
+        "422": { description: Wallet unavailable or insufficient funds. }
+        "503": { description: Wallet rail disabled (AMD-PAY-15). }
+  /v1/estates/dues/{periodId}/collect:
+    post:
+      summary: Collect a due period (AMD-EST-02)
+      description: >-
+        Manager-only, deterministic. Every held payment pays to the
+        manager's wallet atomically and the period closes. A period with
+        nothing held refuses — it never closes empty.
+      parameters:
+        - name: periodId
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+        - { $ref: "#/components/parameters/IdempotencyKey" }
+      responses:
+        "200": { description: Collected. }
+        "403": { description: The caller is not the manager. }
+        "404": { description: Unknown period. }
+        "409": { description: The period is closed, or nothing is held. }
+        "503": { description: Wallet rail disabled (AMD-PAY-15). }
+  /v1/estates/dues/{periodId}/payments:
+    get:
+      summary: List due payments (AMD-EST-02)
+      description: >-
+        The payments the caller may read: their own for a member, all for
+        the manager. RLS enforces it.
+      parameters:
+        - name: periodId
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        "200": { description: The due payments. }
+  /v1/estates/payments/{paymentId}/dispute:
+    post:
+      summary: Dispute a due payment (AMD-EST-02)
+      description: >-
+        The paying member disputes their own held payment. Always
+        available — deliberately not settlement-gated, so a resident can
+        flag a payment even when the rail is down.
+      parameters:
+        - name: paymentId
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+        - { $ref: "#/components/parameters/IdempotencyKey" }
+      responses:
+        "200": { description: Disputed. }
+        "403": { description: Not the paying member. }
+        "404": { description: Unknown payment. }
+        "409": { description: The payment is not held. }
+  /v1/estates/payments/{paymentId}/resolve:
+    post:
+      summary: Resolve a disputed due payment (AMD-EST-02)
+      description: >-
+        Manager-only, disputed only, deterministic. "refund" voids the
+        hold back to the member; "release" pays the disputed payment over
+        to the manager's wallet.
+      parameters:
+        - name: paymentId
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+        - { $ref: "#/components/parameters/IdempotencyKey" }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [decision]
+              additionalProperties: false
+              properties:
+                decision: { type: string, enum: [refund, release] }
+      responses:
+        "200": { description: Resolved. }
+        "400": { description: Invalid decision. }
+        "403": { description: The caller is not the manager. }
+        "404": { description: Unknown payment. }
+        "409": { description: The payment is not disputed. }
+        "503": { description: Wallet rail disabled (AMD-PAY-15). }
+  /v1/estates/{estateId}/passes:
+    post:
+      summary: Mint a visitor pass (AMD-EST-03)
+      description: >-
+        An active resident mints a one-time pass: a bounded visitor label
+        and a window of at most 72 hours. Only the SHA-256 digest of the
+        8-character code is stored — the code returns exactly once, here.
+        No value moves.
+      parameters:
+        - name: estateId
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+        - { $ref: "#/components/parameters/IdempotencyKey" }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [visitorLabel, validFrom, validTo]
+              additionalProperties: false
+              properties:
+                visitorLabel:
+                  type: string
+                  minLength: 1
+                  maxLength: 120
+                validFrom: { type: string, format: date-time }
+                validTo: { type: string, format: date-time }
+      responses:
+        "201": { description: Created; returns the pass id and the one-time code. }
+        "400": { description: Invalid body. }
+        "403": { description: No caller. }
+        "404": { description: Unknown estate. }
+        "409": { description: Not an active member, or the estate is closed. }
+        "422": { description: Invalid label or window. }
+    get:
+      summary: List visitor passes (AMD-EST-03)
+      description: >-
+        The passes the caller may read: their own for a resident, all for
+        the manager. The code digest never crosses the wire.
+      parameters:
+        - name: estateId
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        "200": { description: The visitor passes. }
+  /v1/estates/{estateId}/passes/validate:
+    post:
+      summary: Validate a gate code (AMD-EST-03)
+      description: >-
+        Manager-only, deterministic. A live pass inside its window admits
+        exactly once; the refusal names what happened — not_found,
+        not_yet_valid, expired (flipped on sight), already_used or
+        revoked.
+      parameters:
+        - name: estateId
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+        - { $ref: "#/components/parameters/IdempotencyKey" }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [code]
+              additionalProperties: false
+              properties:
+                code:
+                  type: string
+                  pattern: "^[ABCDEFGHJKLMNPQRSTUVWXYZ23456789]{8}$"
+      responses:
+        "200": { description: Admitted; returns the pass id. }
+        "400": { description: Invalid body. }
+        "403": { description: The caller is not the manager. }
+        "404": { description: Unknown estate. }
+        "409": { description: Not found, not yet valid, expired, already used or revoked. }
+  /v1/estates/passes/{passId}/revoke:
+    post:
+      summary: Revoke a visitor pass (AMD-EST-03)
+      description: >-
+        The resident who minted it, or the manager. Active passes only. No
+        value moves.
+      parameters:
+        - name: passId
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+        - { $ref: "#/components/parameters/IdempotencyKey" }
+      responses:
+        "200": { description: Revoked. }
+        "403": { description: Neither the resident nor the manager. }
+        "404": { description: Unknown pass. }
+        "409": { description: The pass is not active. }
+  /v1/estates/{estateId}/facilities:
+    post:
+      summary: Register a facility (AMD-EST-04)
+      description: >-
+        Manager-only. A bounded name and a daily capacity of 1..500. No
+        value moves.
+      parameters:
+        - name: estateId
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+        - { $ref: "#/components/parameters/IdempotencyKey" }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [name, capacity]
+              additionalProperties: false
+              properties:
+                name:
+                  type: string
+                  minLength: 1
+                  maxLength: 120
+                capacity:
+                  type: integer
+                  minimum: 1
+                  maximum: 500
+      responses:
+        "201": { description: Created; returns the facility id. }
+        "400": { description: Invalid body. }
+        "403": { description: The caller is not the manager. }
+        "404": { description: Unknown estate. }
+        "409": { description: The estate is closed. }
+        "422": { description: Invalid name or capacity. }
+    get:
+      summary: List facilities (AMD-EST-04)
+      description: >-
+        The estate's facilities. Member-or-manager read; RLS enforces it.
+      parameters:
+        - name: estateId
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        "200": { description: The facilities. }
+  /v1/estates/facilities/{facilityId}/close:
+    post:
+      summary: Close a facility (AMD-EST-04)
+      description: >-
+        Manager-only. Existing bookings are unaffected — they complete or
+        cancel on their own clocks.
+      parameters:
+        - name: facilityId
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+        - { $ref: "#/components/parameters/IdempotencyKey" }
+      responses:
+        "200": { description: Closed. }
+        "403": { description: The caller is not the manager. }
+        "404": { description: Unknown facility. }
+        "409": { description: The facility is not open. }
+  /v1/estates/facilities/{facilityId}/bookings:
+    post:
+      summary: Book a facility (AMD-EST-04)
+      description: >-
+        An active member books a slot date at most 30 days out; one
+        booking per member per facility per day, capped by the facility's
+        daily capacity. No payment rides bookings in v1.
+      parameters:
+        - name: facilityId
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+        - { $ref: "#/components/parameters/IdempotencyKey" }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [slotDate]
+              additionalProperties: false
+              properties:
+                slotDate: { type: string, format: date }
+      responses:
+        "201": { description: Booked; returns the booking id. }
+        "400": { description: Invalid body. }
+        "403": { description: No caller. }
+        "404": { description: Unknown facility. }
+        "409": { description: Already booked, the day is full, not an active member, or the facility/estate is closed. }
+        "422": { description: Invalid slot date. }
+    get:
+      summary: List facility bookings (AMD-EST-04)
+      description: >-
+        The bookings the caller may read: their own for a member, all for
+        the manager, day-ordered.
+      parameters:
+        - name: facilityId
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        "200": { description: The bookings. }
+  /v1/estates/bookings/{bookingId}/cancel:
+    post:
+      summary: Cancel a booking (AMD-EST-04)
+      description: >-
+        The booking member or the manager; future bookings only. Past
+        bookings complete on the janitor's clock.
+      parameters:
+        - name: bookingId
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+        - { $ref: "#/components/parameters/IdempotencyKey" }
+      responses:
+        "200": { description: Cancelled. }
+        "403": { description: Neither the member nor the manager. }
+        "404": { description: Unknown booking. }
+        "409": { description: The booking is not booked, or its day has passed. }
+  /v1/estates/{estateId}/notices:
+    post:
+      summary: Post a notice (AMD-EST-05)
+      description: >-
+        Manager-only. Bounded plain text (1..2000 chars) rendered as text
+        only, never markup. No value moves.
+      parameters:
+        - name: estateId
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+        - { $ref: "#/components/parameters/IdempotencyKey" }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [body]
+              additionalProperties: false
+              properties:
+                body:
+                  type: string
+                  minLength: 1
+                  maxLength: 2000
+      responses:
+        "201": { description: Posted; returns the notice id. }
+        "400": { description: Invalid body. }
+        "403": { description: The caller is not the manager. }
+        "404": { description: Unknown estate. }
+        "409": { description: The estate is closed. }
+        "422": { description: Invalid body. }
+    get:
+      summary: List notices (AMD-EST-05)
+      description: >-
+        The estate's notices, newest first — live and withdrawn both; the
+        bulletin record never loses what residents were told.
+      parameters:
+        - name: estateId
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        "200": { description: The notices. }
+  /v1/estates/notices/{noticeId}/withdraw:
+    post:
+      summary: Withdraw a notice (AMD-EST-05)
+      description: >-
+        Manager-only. Withdrawal flips live to withdrawn with the stamp;
+        the row stays — notices are append-only.
+      parameters:
+        - name: noticeId
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+        - { $ref: "#/components/parameters/IdempotencyKey" }
+      responses:
+        "200": { description: Withdrawn. }
+        "403": { description: The caller is not the manager. }
+        "404": { description: Unknown notice. }
+        "409": { description: The notice is not live. }
   /v1/account/onboarding:
     get:
       summary: Consumer onboarding stepper (AMD-ONB-06)

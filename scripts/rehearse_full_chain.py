@@ -2196,6 +2196,417 @@ def main() -> int:
             scalar("SELECT vertical_enabled('savings')", (),
                    user=sav4) is True)
 
+    # ------------------------- phase 8k: estate & compound management -----
+    # AMD-EST-01..06: one roster, four surfaces — hold-backed dues with
+    # manager collect and member dispute, digest-only one-time visitor
+    # passes, capacity-capped facility bookings and bounded notices; every
+    # value move rides the settlement gate, and the housekeeping expirer
+    # refuses to run without it.
+    est1, est2, est3, est4 = mkuser(), mkuser(), mkuser(), mkuser()
+    wallets[est1] = wallet_of(est1)
+    wallets[est2] = wallet_of(est2)
+    wallets[est3] = wallet_of(est3)
+    wallets[est4] = wallet_of(est4)
+    FUNDED[est2] = 2_000_000
+    FUNDED[est3] = 1_500_000
+    FUNDED[est4] = 500_000
+    fund(wallets[est2], FUNDED[est2], "rehearsal-fund-est2-01")
+    fund(wallets[est3], FUNDED[est3], "rehearsal-fund-est3-01")
+    fund(wallets[est4], FUNDED[est4], "rehearsal-fund-est4-01")
+
+    # Refusals the create definer owns: no caller, KYC, name.
+    rows = q("SELECT outcome FROM create_estate(%s)", ("Sunrise Estate",))
+    r.check("est_create_no_user", rows[0][0] == "forbidden", str(rows))
+    rows = q("SELECT outcome FROM create_estate(%s)",
+             ("Sunrise Estate",), user=nk)
+    r.check("est_create_kyc_required",
+            rows[0][0] == "kyc_required", str(rows))
+    rows = q("SELECT outcome FROM create_estate(%s)", ("",), user=est1)
+    r.check("est_create_invalid_name",
+            rows[0][0] == "invalid_name", str(rows))
+
+    # Roster: join, double join, bad label, leave, rejoin, manager remove
+    # and rejoin again — the membership row never disappears, it flips.
+    rows = q("SELECT outcome, estate_id FROM create_estate(%s)",
+             ("Sunrise Estate",), user=est1)
+    r.check("est_a_created", rows[0][0] == "created", str(rows))
+    ea = str(rows[0][1])
+    out = scalar("SELECT join_estate(%s, %s)", (ea, "Block A-12"), user=est2)
+    r.check("est_a_est2_joined", out == "joined", out)
+    r.check("est_a_member_count_one",
+            scalar("SELECT member_count FROM estates WHERE estate_id = %s",
+                   (ea,)) == 1)
+    out = scalar("SELECT join_estate(%s, %s)", (ea, "Block A-12"), user=est2)
+    r.check("est_double_join_refused", out == "already_member", out)
+    out = scalar("SELECT join_estate(%s, %s)",
+                 (ea, "x" * 65), user=est3)
+    r.check("est_join_invalid_label", out == "invalid_unit_label", out)
+    out = scalar("SELECT join_estate(%s, %s)", (ea, "Block B-3"), user=est3)
+    r.check("est_a_est3_joined", out == "joined", out)
+    out = scalar("SELECT leave_estate(%s)", (ea,), user=est3)
+    r.check("est_leave", out == "left", out)
+    out = scalar("SELECT leave_estate(%s)", (ea,), user=est3)
+    r.check("est_leave_twice_refused", out == "member_removed", out)
+    out = scalar("SELECT join_estate(%s, %s)", (ea, "Block B-3"), user=est3)
+    r.check("est_rejoin_clears_stamp",
+            out == "joined"
+            and scalar("SELECT removed_at IS NULL FROM estate_memberships"
+                       " WHERE estate_id = %s AND member = %s",
+                       (ea, est3)) is True, out)
+    out = scalar("SELECT remove_estate_member(%s, %s)", (ea, est1),
+                 user=est1)
+    r.check("est_remove_manager_refused",
+            out == "manager_cannot_be_removed", out)
+    out = scalar("SELECT remove_estate_member(%s, %s)", (ea, est2),
+                 user=est3)
+    r.check("est_remove_non_mgr_refused", out == "forbidden", out)
+    out = scalar("SELECT remove_estate_member(%s, %s)", (ea, est2),
+                 user=est1)
+    r.check("est_remove_member", out == "removed", out)
+    out = scalar("SELECT join_estate(%s, %s)", (ea, "Block A-12"), user=est2)
+    r.check("est_rejoin_after_remove", out == "joined", out)
+    r.check("est_a_member_count_two",
+            scalar("SELECT member_count FROM estates WHERE estate_id = %s",
+                   (ea,)) == 2)
+
+    # Flow A: a dues run that collects — the manager opens a period, both
+    # residents pay (holds), and the collect pays the manager's wallet.
+    rows = q("SELECT outcome FROM create_due_period(%s, %s, %s)",
+             (ea, "2026-11", 100_000), user=est2)
+    r.check("est_due_create_non_mgr", rows[0][0] == "forbidden", str(rows))
+    rows = q("SELECT outcome, period_id FROM create_due_period(%s, %s, %s)",
+             (ea, "2026-11", 100_000), user=est1)
+    r.check("est_a_period_created", rows[0][0] == "created", str(rows))
+    pa = str(rows[0][1])
+    rows = q("SELECT outcome FROM create_due_period(%s, %s, %s)",
+             (ea, "2026-11", 100_000), user=est1)
+    r.check("est_due_duplicate_refused",
+            rows[0][0] == "duplicate_period", str(rows))
+    rows = q("SELECT outcome FROM create_due_period(%s, %s, %s)",
+             (ea, "2026-x", 5_000_001), user=est1)
+    r.check("est_due_invalid_amount",
+            rows[0][0] == "invalid_amount", str(rows))
+    rows = q("SELECT outcome FROM pay_estate_due(%s)", (pa,), user=est2)
+    r.check("est_pay_gate_off", rows[0][0] == "forbidden", str(rows))
+    rows = q("SELECT outcome FROM pay_estate_due(%s)",
+             (pa,), user=nk, settlement="on")
+    r.check("est_pay_kyc_required",
+            rows[0][0] == "kyc_required", str(rows))
+    rows = q("SELECT outcome FROM pay_estate_due(%s)",
+             (pa,), user=est4, settlement="on")
+    r.check("est_pay_not_a_member",
+            rows[0][0] == "not_a_member", str(rows))
+    rows = q("SELECT outcome, payment_id FROM pay_estate_due(%s)",
+             (pa,), user=est2, settlement="on")
+    r.check("est_a_est2_paid", rows[0][0] == "paid", str(rows))
+    rows = q("SELECT outcome FROM pay_estate_due(%s)",
+             (pa,), user=est2, settlement="on")
+    r.check("est_pay_twice_refused",
+            rows[0][0] == "already_paid", str(rows))
+    rows = q("SELECT outcome, payment_id FROM pay_estate_due(%s)",
+             (pa,), user=est3, settlement="on")
+    r.check("est_a_est3_paid", rows[0][0] == "paid", str(rows))
+    out = scalar("SELECT collect_due_period(%s)", (pa,), user=est1)
+    r.check("est_collect_gate_off", out == "forbidden", out)
+    out = scalar("SELECT collect_due_period(%s)",
+                 (pa,), user=est2, settlement="on")
+    r.check("est_collect_non_mgr", out == "forbidden", out)
+    out = scalar("SELECT collect_due_period(%s)",
+                 (pa,), user=est1, settlement="on")
+    r.check("est_a_collected", out == "collected", out)
+    r.check("est_a_collect_balances",
+            balance(wallets[est1]) == 200_000
+            and balance(wallets[est2]) == 1_900_000
+            and balance(wallets[est3]) == 1_400_000
+            and scalar("SELECT count(*) FROM estate_due_payments"
+                       " WHERE period_id = %s AND state = 'settled'",
+                       (pa,)) == 2
+            and scalar("SELECT state FROM estate_due_periods"
+                       " WHERE period_id = %s", (pa,)) == "closed")
+    out = scalar("SELECT collect_due_period(%s)",
+                 (pa,), user=est1, settlement="on")
+    r.check("est_collect_closed_refused", out == "illegal_state", out)
+    rows = q("SELECT outcome FROM pay_estate_due(%s)",
+             (pa,), user=est2, settlement="on")
+    r.check("est_pay_closed_period_refused",
+            rows[0][0] == "illegal_state", str(rows))
+
+    # Flow B: disputes — refund voids the hold back, release pays the
+    # disputed payment over; the dispute path needs no settlement gate.
+    rows = q("SELECT outcome, period_id FROM create_due_period(%s, %s, %s)",
+             (ea, "2026-12", 50_000), user=est1)
+    r.check("est_b_period_created", rows[0][0] == "created", str(rows))
+    pb = str(rows[0][1])
+    rows = q("SELECT outcome, payment_id FROM pay_estate_due(%s)",
+             (pb,), user=est2, settlement="on")
+    r.check("est_b_est2_paid", rows[0][0] == "paid", str(rows))
+    pay_b1 = str(rows[0][1])
+    rows = q("SELECT outcome, payment_id FROM pay_estate_due(%s)",
+             (pb,), user=est3, settlement="on")
+    r.check("est_b_est3_paid", rows[0][0] == "paid", str(rows))
+    pay_b2 = str(rows[0][1])
+    out = scalar("SELECT dispute_estate_due(%s)", (pay_b1,), user=est2)
+    r.check("est_b_disputed_without_gate", out == "disputed", out)
+    out = scalar("SELECT dispute_estate_due(%s)", (pay_b1,), user=est1)
+    r.check("est_dispute_not_the_member", out == "forbidden", out)
+    out = scalar("SELECT dispute_estate_due(%s)", (pay_b1,), user=est2)
+    r.check("est_dispute_twice_refused", out == "illegal_state", out)
+    out = scalar("SELECT resolve_estate_due(%s, 'bogus')", (pay_b1,),
+                 user=est1, settlement="on")
+    r.check("est_resolve_invalid_decision",
+            out == "invalid_decision", out)
+    out = scalar("SELECT resolve_estate_due(%s, 'refund')", (pay_b1,),
+                 user=est1)
+    r.check("est_resolve_gate_off", out == "forbidden", out)
+    out = scalar("SELECT resolve_estate_due(%s, 'refund')", (pay_b1,),
+                 user=est1, settlement="on")
+    r.check("est_b_refund_resolved", out == "resolved", out)
+    r.check("est_b_refund_conservation",
+            scalar("SELECT state FROM estate_due_payments"
+                   " WHERE payment_id = %s", (pay_b1,)) == "refunded"
+            and balance(wallets[est2]) == 1_900_000
+            and scalar("SELECT count(*) FROM wallet_holds h"
+                       " JOIN estate_due_payments d"
+                       "   ON d.hold_id = h.hold_id"
+                       " WHERE d.period_id = %s AND h.state = 'pending'",
+                       (pb,)) == 1)
+    out = scalar("SELECT dispute_estate_due(%s)", (pay_b2,), user=est3)
+    r.check("est_b_second_disputed", out == "disputed", out)
+    out = scalar("SELECT resolve_estate_due(%s, 'release')", (pay_b2,),
+                 user=est1, settlement="on")
+    r.check("est_b_release_resolved", out == "resolved", out)
+    r.check("est_b_release_balances",
+            scalar("SELECT state FROM estate_due_payments"
+                   " WHERE payment_id = %s", (pay_b2,)) == "settled"
+            and balance(wallets[est1]) == 250_000
+            and balance(wallets[est3]) == 1_350_000
+            and scalar("SELECT count(*) FROM wallet_holds h"
+                       " JOIN estate_due_payments d"
+                       "   ON d.hold_id = h.hold_id"
+                       " WHERE d.period_id = %s AND h.state = 'pending'",
+                       (pb,)) == 0)
+    out = scalar("SELECT resolve_estate_due(%s, 'refund')", (pay_b2,),
+                 user=est1, settlement="on")
+    r.check("est_resolve_settled_refused", out == "illegal_state", out)
+
+    # Passes: mint, validate once, replay, future window, revoke, and the
+    # digest-only discipline — the raw code is never stored.
+    rows = q("SELECT outcome, pass_id, code FROM create_visitor_pass"
+             " (%s, %s, now() - interval '1 hour',"
+             " now() + interval '3 hours')",
+             (ea, "Plumber John"), user=est2)
+    r.check("est_pass_created",
+            rows[0][0] == "created" and len(rows[0][2]) == 8, str(rows))
+    ps1, code1 = str(rows[0][1]), rows[0][2]
+    r.check("est_pass_digest_only",
+            scalar("SELECT code_digest = digest(%s, 'sha256')"
+                   " FROM estate_visitor_passes WHERE pass_id = %s",
+                   (code1, ps1)) is True
+            and scalar("SELECT count(*) FROM estate_visitor_passes"
+                       " WHERE pass_id = %s"
+                       " AND code_digest = decode(%s, 'hex')",
+                       (ps1, code1.encode().hex())) == 0)
+    rows = q("SELECT outcome FROM validate_visitor_pass(%s, %s)",
+             (ea, code1), user=est2)
+    r.check("est_pass_validate_non_mgr",
+            rows[0][0] == "forbidden", str(rows))
+    rows = q("SELECT outcome, pass_id FROM validate_visitor_pass(%s, %s)",
+             (ea, code1), user=est1)
+    r.check("est_pass_admitted",
+            rows[0][0] == "admitted" and str(rows[0][1]) == ps1, str(rows))
+    rows = q("SELECT outcome FROM validate_visitor_pass(%s, %s)",
+             (ea, code1), user=est1)
+    r.check("est_pass_replay_refused",
+            rows[0][0] == "already_used", str(rows))
+    rows = q("SELECT outcome, pass_id, code FROM create_visitor_pass"
+             " (%s, %s, now() + interval '1 hour',"
+             " now() + interval '4 hours')",
+             (ea, "Future Guest"), user=est2)
+    r.check("est_pass_future_created", rows[0][0] == "created", str(rows))
+    code_f = rows[0][2]
+    rows = q("SELECT outcome FROM validate_visitor_pass(%s, %s)",
+             (ea, code_f), user=est1)
+    r.check("est_pass_not_yet_valid",
+            rows[0][0] == "not_yet_valid", str(rows))
+    rows = q("SELECT outcome, pass_id, code FROM create_visitor_pass"
+             " (%s, %s, now() - interval '2 hours',"
+             " now() + interval '2 hours')",
+             (ea, "Cousin Ade"), user=est3)
+    r.check("est_pass_second_created", rows[0][0] == "created", str(rows))
+    ps2, code2 = str(rows[0][1]), rows[0][2]
+    out = scalar("SELECT revoke_visitor_pass(%s)", (ps2,), user=est2)
+    r.check("est_pass_revoke_non_owner", out == "forbidden", out)
+    out = scalar("SELECT revoke_visitor_pass(%s)", (ps2,), user=est1)
+    r.check("est_pass_revoked_by_mgr", out == "revoked", out)
+    rows = q("SELECT outcome FROM validate_visitor_pass(%s, %s)",
+             (ea, code2), user=est1)
+    r.check("est_pass_validate_revoked",
+            rows[0][0] == "revoked", str(rows))
+    rows = q("SELECT outcome FROM validate_visitor_pass(%s, 'ZZZZZZZZ')",
+             (ea,), user=est1)
+    r.check("est_pass_unknown_code", rows[0][0] == "not_found", str(rows))
+    rows = q("SELECT outcome FROM create_visitor_pass"
+             " (%s, %s, now(), now() + interval '80 hours')",
+             (ea, "Overstay"), user=est2)
+    r.check("est_pass_window_too_long",
+            rows[0][0] == "invalid_window", str(rows))
+    rows = q("SELECT outcome FROM create_visitor_pass"
+             " (%s, %s, now() - interval '3 hours',"
+             " now() - interval '1 hour')",
+             (ea, "Ghost"), user=est2)
+    r.check("est_pass_dead_window",
+            rows[0][0] == "invalid_window", str(rows))
+
+    # Facilities: a capacity-1 day fills, cancels reopen the slot, past
+    # and far dates refuse, and a closed facility refuses new bookings.
+    rows = q("SELECT outcome FROM create_facility(%s, %s, 1::smallint)",
+             (ea, "Clubhouse"), user=est2)
+    r.check("est_fac_create_non_mgr", rows[0][0] == "forbidden", str(rows))
+    rows = q("SELECT outcome, facility_id FROM create_facility"
+             " (%s, %s, 1::smallint)", (ea, "Clubhouse"), user=est1)
+    r.check("est_fac_created", rows[0][0] == "created", str(rows))
+    fac = str(rows[0][1])
+    day1 = scalar("SELECT (current_date + 5)::text")
+    rows = q("SELECT outcome, booking_id FROM book_facility(%s, %s)",
+             (fac, day1), user=est2)
+    r.check("est_book_created", rows[0][0] == "booked", str(rows))
+    bk1 = str(rows[0][1])
+    rows = q("SELECT outcome FROM book_facility(%s, %s)",
+             (fac, day1), user=est2)
+    r.check("est_book_twice_refused",
+            rows[0][0] == "already_booked", str(rows))
+    rows = q("SELECT outcome FROM book_facility(%s, %s)",
+             (fac, day1), user=est3)
+    r.check("est_book_full_refused",
+            rows[0][0] == "facility_full", str(rows))
+    rows = q("SELECT outcome FROM book_facility"
+             " (%s, current_date - 1)", (fac,), user=est3)
+    r.check("est_book_past_refused",
+            rows[0][0] == "invalid_date", str(rows))
+    rows = q("SELECT outcome FROM book_facility"
+             " (%s, current_date + 31)", (fac,), user=est3)
+    r.check("est_book_far_refused",
+            rows[0][0] == "invalid_date", str(rows))
+    out = scalar("SELECT cancel_facility_booking(%s)", (bk1,), user=est3)
+    r.check("est_cancel_not_owner", out == "forbidden", out)
+    out = scalar("SELECT cancel_facility_booking(%s)", (bk1,), user=est1)
+    r.check("est_cancel_by_mgr", out == "cancelled", out)
+    rows = q("SELECT outcome, booking_id FROM book_facility(%s, %s)",
+             (fac, day1), user=est3)
+    r.check("est_book_reopened", rows[0][0] == "booked", str(rows))
+    bk2 = str(rows[0][1])
+    out = scalar("SELECT close_facility(%s)", (fac,), user=est2)
+    r.check("est_fac_close_non_mgr", out == "forbidden", out)
+    out = scalar("SELECT close_facility(%s)", (fac,), user=est1)
+    r.check("est_fac_closed", out == "closed", out)
+    rows = q("SELECT outcome FROM book_facility(%s, %s)",
+             (fac, day1), user=est2)
+    r.check("est_book_closed_facility",
+            rows[0][0] == "illegal_state", str(rows))
+
+    # Notices: the manager posts and withdraws; the row stays append-only.
+    rows = q("SELECT outcome, notice_id FROM post_estate_notice(%s, %s)",
+             (ea, "Water maintenance on Saturday 9am-12pm."), user=est1)
+    r.check("est_notice_posted", rows[0][0] == "posted", str(rows))
+    nt = str(rows[0][1])
+    rows = q("SELECT outcome FROM post_estate_notice(%s, %s)",
+             (ea, "x"), user=est2)
+    r.check("est_notice_non_mgr", rows[0][0] == "forbidden", str(rows))
+    rows = q("SELECT outcome FROM post_estate_notice(%s, %s)",
+             (ea, "y" * 2001), user=est1)
+    r.check("est_notice_invalid_body",
+            rows[0][0] == "invalid_body", str(rows))
+    out = scalar("SELECT withdraw_estate_notice(%s)", (nt,), user=est1)
+    r.check("est_notice_withdrawn", out == "withdrawn", out)
+    out = scalar("SELECT withdraw_estate_notice(%s)", (nt,), user=est1)
+    r.check("est_notice_withdraw_twice", out == "illegal_state", out)
+
+    # The janitor: an aged pass expires and an aged booking completes; the
+    # expirer refuses to run with the settlement rail off.
+    rows = q("SELECT outcome, pass_id FROM create_visitor_pass"
+             " (%s, %s, now() - interval '2 hours',"
+             " now() + interval '1 hour')",
+             (ea, "Old Guest"), user=est2)
+    r.check("est_pass_third_created", rows[0][0] == "created", str(rows))
+    ps3 = str(rows[0][1])
+    conn.execute("SET session_replication_role = replica")
+    conn.execute("UPDATE estate_visitor_passes"
+                 "   SET valid_to = now() - interval '1 hour'"
+                 " WHERE pass_id = %s", (ps3,))
+    conn.execute("UPDATE estate_facility_bookings"
+                 "   SET slot_date = current_date - 1"
+                 " WHERE booking_id = %s", (bk2,))
+    conn.execute("SET session_replication_role = DEFAULT")
+    n = scalar("SELECT expire_stale_estate_rows()", (), settlement="on")
+    r.check("est_expire_moves_rows", n == 2, str(n))
+    r.check("est_pass_expired_by_clock",
+            scalar("SELECT state FROM estate_visitor_passes"
+                   " WHERE pass_id = %s", (ps3,)) == "expired")
+    r.check("est_booking_completed_by_clock",
+            scalar("SELECT state FROM estate_facility_bookings"
+                   " WHERE booking_id = %s", (bk2,)) == "completed")
+    try:
+        scalar("SELECT expire_stale_estate_rows()")
+        r.check("est_expire_requires_settlement", False, "no exception")
+    except Exception as exc:  # noqa: BLE001 — the expirer MUST raise
+        r.check("est_expire_requires_settlement",
+                "AMD-EST-06" in str(exc), str(exc)[:200])
+    try:
+        q("DELETE FROM estate_events")
+        r.check("est_events_guard_blocks_delete", False, "no exception")
+    except Exception as exc:  # noqa: BLE001 — the guard MUST raise
+        r.check("est_events_guard_blocks_delete",
+                "AMD-EST-06" in str(exc), str(exc)[:200])
+
+    # Close: one-way, and every live surface refuses afterwards.
+    out = scalar("SELECT close_estate(%s)", (ea,), user=est2)
+    r.check("est_close_non_mgr", out == "forbidden", out)
+    out = scalar("SELECT close_estate(%s)", (ea,), user=est1)
+    r.check("est_closed", out == "closed", out)
+    out = scalar("SELECT close_estate(%s)", (ea,), user=est1)
+    r.check("est_close_twice", out == "illegal_state", out)
+    out = scalar("SELECT join_estate(%s, 'x')", (ea,), user=est4)
+    r.check("est_join_closed_refused", out == "illegal_state", out)
+    rows = q("SELECT outcome FROM create_visitor_pass"
+             " (%s, %s, now(), now() + interval '1 hour')",
+             (ea, "Late"), user=est2)
+    r.check("est_pass_closed_refused",
+            rows[0][0] == "illegal_state", str(rows))
+    rows = q("SELECT outcome FROM create_due_period(%s, %s, %s)",
+             (ea, "2027-01", 1_000), user=est1)
+    r.check("est_due_closed_refused",
+            rows[0][0] == "illegal_state", str(rows))
+    rows = q("SELECT outcome FROM post_estate_notice(%s, %s)",
+             (ea, "late"), user=est1)
+    r.check("est_notice_closed_refused",
+            rows[0][0] == "illegal_state", str(rows))
+
+    # AMD-EST-06: the estates surface joins the DSAR export and the dues
+    # queues join reconciliation.
+    exp_est = scalar("SELECT dsar_export(%s)", (est2,), user=est2)
+    r.check("est_dsar_export",
+            exp_est is not None and "estates" in exp_est
+            and len(exp_est["estates"]) >= 1
+            and all("role" in e and "unitLabel" in e
+                    and "memberState" in e and "dues" in e
+                    and "passes" in e for e in exp_est["estates"])
+            and all(k in exp_est for k in (
+                "savings", "onboardingApplications", "whatsapp")),
+            str(exp_est)[:200])
+    rec_est = scalar("SELECT wallet_reconciliation()", (),
+                     user=mod1, moderator="on")
+    r.check("est_reconciliation_keys",
+            rec_est is not None
+            and all(k in rec_est for k in (
+                "openEstateDueDisputes", "oldestEstateDueDisputeSeconds",
+                "stuckEstateDuePeriods"))
+            and rec_est["openEstateDueDisputes"] == 0
+            and rec_est["stuckEstateDuePeriods"] == 0,
+            str(rec_est)[:200])
+    r.check("est_vertical_default_on",
+            scalar("SELECT vertical_enabled('estates')", (),
+                   user=est4) is True)
+
     # ------------------------- phase 9: reconciliation + guards + ledger ---
     rec = scalar("SELECT wallet_reconciliation()", (),
                  user=mod1, moderator="on")

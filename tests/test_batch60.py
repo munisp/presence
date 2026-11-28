@@ -421,7 +421,9 @@ def test_openapi_post_windows():
     comps = OPENAPI.index("components:")
     assert len(re.findall(r"\n    post:", OPENAPI[bond:dating])) == 18
     assert len(re.findall(r"\n    post:", OPENAPI[dating:esc])) == 10
-    assert len(re.findall(r"\n    post:", OPENAPI[esc:comps])) == 36
+    # Batch 73 re-bounds: the 19 estates POSTs land in the same
+    # window, 36 -> 55 (batch 73 pins them separately).
+    assert len(re.findall(r"\n    post:", OPENAPI[esc:comps])) == 55
 
 
 def test_every_swap_openapi_post_declares_idempotency():

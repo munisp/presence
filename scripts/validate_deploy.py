@@ -1644,6 +1644,35 @@ def main() -> int:
         and (ROOT / "tests" / "test_batch72.py").exists(),
     )
 
+    # ---------------------------------------------------- batch 73 --------
+    est_mig_path = ROOT / "db" / "migrations" / "0043_estates.sql"
+    est_mig_src = est_mig_path.read_text() if est_mig_path.exists() else ""
+    check(
+        "AMD-EST-01..06 estate management: roster, dues holds, passes, facilities, notices",
+        all(anchor in est_mig_src for anchor in (
+            "CREATE TABLE estates (",
+            "CREATE TABLE estate_due_payments (",
+            "CREATE TABLE estate_visitor_passes (",
+            "CREATE OR REPLACE FUNCTION pay_estate_due(",
+            "CREATE OR REPLACE FUNCTION collect_due_period(",
+            "CREATE OR REPLACE FUNCTION validate_visitor_pass(",
+            "'openEstateDueDisputes'",
+        )),
+    )
+    check(
+        "batch-73 migration rides both initdb mounts as 45",
+        "=db/migrations/0043_estates.sql" in k8s_readme_src
+        and "/docker-entrypoint-initdb.d/45_estates.sql:ro"
+        in compose_src,
+    )
+    check(
+        "batch-73 docs + tests: addendum AMD-EST, OpenAPI estates block, pytest mirror",
+        "AMD-EST-04" in (ROOT / "docs" / "spec" / "srs-addendum-001.md").read_text()
+        and "/v1/estates:"
+        in (ROOT / "docs" / "api" / "openapi.yaml").read_text()
+        and (ROOT / "tests" / "test_batch73.py").exists(),
+    )
+
     print()
     if failures:
         print(f"{len(failures)} check(s) FAILED")

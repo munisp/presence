@@ -1,11 +1,12 @@
 """Batch 59 invariants — vertical feature flags (SRS Addendum 001,
 AMD-VERT-01..05):
 
-  AMD-VERT-01  vertical catalogue: ten governed verticals — the locked
+  AMD-VERT-01  vertical catalogue: the governed verticals — the locked
                `discovery` core plus venues, groups, dating, marketplace,
                services (batch 61), payments, trust, introductions,
-               serendipity — with KYC/adult gates mirroring the proofs the
-               feature definers demand.
+               serendipity, and the twelve expansion verticals of batch 71
+               (AMD-VXT-01..04, migration 0041) — with KYC/adult gates
+               mirroring the proofs the feature definers demand.
   AMD-VERT-02  per-user flags: default-on (an absent row keeps today's
                behaviour for every existing account), explicit rows narrow,
                writes go through the definer alone (app role holds SELECT
@@ -27,8 +28,9 @@ AMD-VERT-01..05):
 Cross-language parity: the SQL seed, the edge mirror, the client mirror,
 the Go mirror (services/presence-go/verticals.go), the Rust mirror
 (services/match-core/src/verticals.rs) and the Python reference
-(presence/verticals.py) all carry the same ten keys in the same order
-with the same locked core and gates — pinned here.
+(presence/verticals.py) all carry the same twenty-two keys in the same
+order with the same locked core and gates — pinned here (the batch-71
+expansion pins live in tests/test_batch71.py).
 
 The 306-requirement ledger stays untouched; amendments carry AMD-
 identifiers in docs/spec/srs-addendum-001.md.
@@ -48,6 +50,7 @@ EDGE = ROOT / "services/edge"
 ADDENDUM = (ROOT / "docs/spec/srs-addendum-001.md").read_text()
 MIGRATION = (ROOT / "db/migrations/0034_vertical_flags.sql").read_text()
 MIGRATION_61 = (ROOT / "db/migrations/0036_service_bookings.sql").read_text()
+MIGRATION_71 = (ROOT / "db/migrations/0041_vertical_expansion.sql").read_text()
 EDGE_VERTICALS = (EDGE / "src/verticals.ts").read_text()
 EDGE_VERTICAL_ROUTES = (EDGE / "src/routes/verticals.ts").read_text()
 EDGE_APP = (EDGE / "src/app.ts").read_text()
@@ -63,7 +66,21 @@ K8S_README = (ROOT / "deploy/k8s/README.md").read_text()
 VERTICALS = (
     "discovery", "venues", "groups", "dating", "marketplace",
     "services", "payments", "trust", "introductions", "serendipity",
+    # AMD-VXT-01 (batch 71, migration 0041): the expansion twelve.
+    "savings", "estates", "lending", "insurance", "events", "jobs",
+    "utilities", "investments", "logistics", "education", "health",
+    "adult",
 )
+
+# The batch-59 nine seeded in 0034 (services rides 0036, the expansion
+# twelve ride 0041).
+SEED_0034 = (
+    "discovery", "venues", "groups", "dating", "marketplace",
+    "payments", "trust", "introductions", "serendipity",
+)
+
+# AMD-VXT-02: the two default-off deliberate opt-ins.
+OPT_IN_VERTICALS = ("investments", "adult")
 
 from presence.verticals import (  # noqa: E402
     CATALOGUE,
@@ -93,9 +110,9 @@ def test_addendum_documents_the_amendment():
 def test_catalogue_table_and_seed():
     assert "CREATE TABLE vertical_catalogue" in MIGRATION
     # The batch-59 nine seeded in display order in 0034; batch 61's
-    # services row rides 0036 (sort 45 keeps the display order stable).
-    nine = [v for v in VERTICALS if v != "services"]
-    positions = [MIGRATION.index(f"('{v}',") for v in nine]
+    # services row rides 0036 (sort 45 keeps the display order stable);
+    # batch 71's expansion twelve ride 0041 (sort 90..200).
+    positions = [MIGRATION.index(f"('{v}',") for v in SEED_0034]
     assert positions == sorted(positions)
     # The locked core: locked=true, no gates, default on, sort 0.
     assert re.search(
@@ -113,6 +130,13 @@ def test_catalogue_table_and_seed():
     assert re.search(
         r"\('services', 'Services',.*\n\s*false, true, false, true, 45\)",
         MIGRATION_61, re.S)
+    # Batch 71: the twelve expansion rows ride 0041 in display order
+    # (sort 90..200) — the existing rows never move.
+    expansion = [v for v in VERTICALS
+                 if v not in SEED_0034 and v != "services"]
+    positions71 = [MIGRATION_71.index(f"('{v}',") for v in expansion]
+    assert positions71 == sorted(positions71)
+    assert len(expansion) == 12
 
 
 def test_flags_table_is_owner_read_definer_write():
@@ -218,7 +242,12 @@ def test_edge_gate_map_covers_every_toggleable_vertical():
                    "/v1/escrows", "/v1/disclosure-grants", "/v1/attestation",
                    "/v1/introductions", "/v1/serendipity", "/v1/rooms",
                    "/v1/tables", "/v1/slots", "/v1/announcements",
-                   "/v1/presence/checkin", "/v1/groups"):
+                   "/v1/presence/checkin", "/v1/groups",
+                   # AMD-VXT-04: the expansion prefixes.
+                   "/v1/savings", "/v1/estates", "/v1/lending",
+                   "/v1/insurance", "/v1/events", "/v1/jobs",
+                   "/v1/utilities", "/v1/investments", "/v1/logistics",
+                   "/v1/education", "/v1/health", "/v1/adult"):
         assert anchor.replace("/", "\\/") in rules, anchor
 
 
@@ -310,17 +339,19 @@ def test_go_mirror_carries_the_catalogue():
     for v in VERTICALS:
         assert f'Vertical = "{v}"' in GO or f'"{v}"' in GO, v
     assert "const LockedVertical = VerticalDiscovery" in GO
-    # Ten seed rows (positional struct literals).
-    assert len(re.findall(r"\{Vertical[A-Za-z]+, (?:true|false),", GO)) == 10
+    # Twenty-two seed rows (positional struct literals).
+    assert len(re.findall(r"\{Vertical[A-Za-z]+, (?:true|false),", GO)) == 22
     assert "VerticalForTemplate" in GO and "VerticalEnabled" in GO
 
 
 def test_rust_mirror_carries_the_catalogue():
     for name in ("Discovery", "Venues", "Groups", "Dating", "Marketplace",
                  "Services", "Payments", "Trust", "Introductions",
-                 "Serendipity"):
+                 "Serendipity", "Savings", "Estates", "Lending", "Insurance",
+                 "Events", "Jobs", "Utilities", "Investments", "Logistics",
+                 "Education", "Health", "Adult"):
         assert name in RUST, name
-    assert "pub const CATALOGUE: [CatalogueEntry; 10]" in RUST
+    assert "pub const CATALOGUE: [CatalogueEntry; 22]" in RUST
     assert "pub const LOCKED_VERTICAL: Vertical = Vertical::Discovery" in RUST
     assert "pub fn vertical_enabled" in RUST
     assert "pub fn vertical_for_template" in RUST
@@ -330,7 +361,11 @@ def test_python_reference_matches_and_runs():
     assert PY_VERTICALS == VERTICALS
     assert LOCKED_VERTICAL == "discovery"
     assert [row[0] for row in CATALOGUE] == list(VERTICALS)
-    assert all(row[4] is True for row in CATALOGUE)  # default-on everywhere
+    # Default-on everywhere except the two AMD-VXT-02 deliberate opt-ins.
+    assert all(row[4] is True for row in CATALOGUE
+               if row[0] not in OPT_IN_VERTICALS)
+    assert all(row[4] is False for row in CATALOGUE
+               if row[0] in OPT_IN_VERTICALS)
     assert CATALOGUE[0][1] is True                   # discovery locked
     # Resolver semantics.
     assert vertical_enabled("discovery", False) is True   # locked wins
@@ -345,6 +380,14 @@ def test_python_reference_matches_and_runs():
     assert vertical_for_template("/v1/groups/:tableId/stake") == "groups"
     assert vertical_for_template("/v1/venues/:venueId/rooms") == "venues"
     assert vertical_for_template("/v1/serendipity/windows") == "serendipity"
+    # AMD-VXT-04: the expansion prefixes map ahead of their routes.
+    assert vertical_for_template("/v1/savings/circles") == "savings"
+    assert vertical_for_template("/v1/health/providers") == "health"
+    assert vertical_for_template("/v1/adult") == "adult"
+    # AMD-VXT-02: the two opt-ins resolve off until explicitly enabled.
+    assert vertical_enabled("investments") is False
+    assert vertical_enabled("adult") is False
+    assert vertical_enabled("investments", True) is True
     assert vertical_for_template("/v1/presence") is None
     assert vertical_for_template("/v1/account/verticals") is None
     assert vertical_for_template("/v1/moderation/wallets/reconciliation") is None

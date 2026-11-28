@@ -1,11 +1,12 @@
 /**
  * AMD-VERT-01..05: vertical feature flags — client onboarding contract.
  *
- * The SQL catalogue (db/migrations/0034_vertical_flags.sql) is the source
- * of truth; services/edge/src/verticals.ts is the edge mirror; this module
- * is the client mirror. The batch-59 tests pin all three (plus the Go and
- * Rust parity helpers) to the same nine keys, the same order, the same
- * locked core and the same gates.
+ * The SQL catalogue (db/migrations/0034_vertical_flags.sql + the services
+ * row in 0036 + the twelve expansion rows in 0041) is the source of truth;
+ * services/edge/src/verticals.ts is the edge mirror; this module is the
+ * client mirror. The batch-59/71 tests pin all three (plus the Go and
+ * Rust parity helpers) to the same twenty-two keys, the same order, the
+ * same locked core and the same gates.
  *
  * What lives here (framework-free, like every presence contract module):
  *
@@ -26,7 +27,7 @@
  *      toggle set never becomes a request.
  */
 
-/** AMD-VERT-01: the ten vertical keys, in catalogue sort order. */
+/** AMD-VERT-01 + AMD-VXT-01: the twenty-two vertical keys, in catalogue sort order. */
 export const VERTICALS = [
   "discovery",
   "venues",
@@ -38,6 +39,18 @@ export const VERTICALS = [
   "trust",
   "introductions",
   "serendipity",
+  "savings",
+  "estates",
+  "lending",
+  "insurance",
+  "events",
+  "jobs",
+  "utilities",
+  "investments",
+  "logistics",
+  "education",
+  "health",
+  "adult",
 ] as const;
 
 export type Vertical = (typeof VERTICALS)[number];
@@ -169,6 +182,129 @@ export const VERTICAL_CATALOGUE: readonly VerticalCatalogueEntry[] = [
     sortOrder: 80,
     labelKey: "ui.vertical.serendipity.label",
     summaryKey: "ui.vertical.serendipity.summary",
+  },
+  // AMD-VXT-01/02: the twelve expansion verticals (migration 0041). All
+  // KYC-gated; lending/insurance/investments/health/adult also 18+;
+  // investments and adult are default-off deliberate opt-ins.
+  {
+    vertical: "savings",
+    locked: false,
+    requiresKyc: true,
+    requiresAdult: false,
+    defaultEnabled: true,
+    sortOrder: 90,
+    labelKey: "ui.vertical.savings.label",
+    summaryKey: "ui.vertical.savings.summary",
+  },
+  {
+    vertical: "estates",
+    locked: false,
+    requiresKyc: true,
+    requiresAdult: false,
+    defaultEnabled: true,
+    sortOrder: 100,
+    labelKey: "ui.vertical.estates.label",
+    summaryKey: "ui.vertical.estates.summary",
+  },
+  {
+    vertical: "lending",
+    locked: false,
+    requiresKyc: true,
+    requiresAdult: true,
+    defaultEnabled: true,
+    sortOrder: 110,
+    labelKey: "ui.vertical.lending.label",
+    summaryKey: "ui.vertical.lending.summary",
+  },
+  {
+    vertical: "insurance",
+    locked: false,
+    requiresKyc: true,
+    requiresAdult: true,
+    defaultEnabled: true,
+    sortOrder: 120,
+    labelKey: "ui.vertical.insurance.label",
+    summaryKey: "ui.vertical.insurance.summary",
+  },
+  {
+    vertical: "events",
+    locked: false,
+    requiresKyc: true,
+    requiresAdult: false,
+    defaultEnabled: true,
+    sortOrder: 130,
+    labelKey: "ui.vertical.events.label",
+    summaryKey: "ui.vertical.events.summary",
+  },
+  {
+    vertical: "jobs",
+    locked: false,
+    requiresKyc: true,
+    requiresAdult: false,
+    defaultEnabled: true,
+    sortOrder: 140,
+    labelKey: "ui.vertical.jobs.label",
+    summaryKey: "ui.vertical.jobs.summary",
+  },
+  {
+    vertical: "utilities",
+    locked: false,
+    requiresKyc: true,
+    requiresAdult: false,
+    defaultEnabled: true,
+    sortOrder: 150,
+    labelKey: "ui.vertical.utilities.label",
+    summaryKey: "ui.vertical.utilities.summary",
+  },
+  {
+    vertical: "investments",
+    locked: false,
+    requiresKyc: true,
+    requiresAdult: true,
+    defaultEnabled: false,
+    sortOrder: 160,
+    labelKey: "ui.vertical.investments.label",
+    summaryKey: "ui.vertical.investments.summary",
+  },
+  {
+    vertical: "logistics",
+    locked: false,
+    requiresKyc: true,
+    requiresAdult: false,
+    defaultEnabled: true,
+    sortOrder: 170,
+    labelKey: "ui.vertical.logistics.label",
+    summaryKey: "ui.vertical.logistics.summary",
+  },
+  {
+    vertical: "education",
+    locked: false,
+    requiresKyc: true,
+    requiresAdult: false,
+    defaultEnabled: true,
+    sortOrder: 180,
+    labelKey: "ui.vertical.education.label",
+    summaryKey: "ui.vertical.education.summary",
+  },
+  {
+    vertical: "health",
+    locked: false,
+    requiresKyc: true,
+    requiresAdult: true,
+    defaultEnabled: true,
+    sortOrder: 190,
+    labelKey: "ui.vertical.health.label",
+    summaryKey: "ui.vertical.health.summary",
+  },
+  {
+    vertical: "adult",
+    locked: false,
+    requiresKyc: true,
+    requiresAdult: true,
+    defaultEnabled: false,
+    sortOrder: 200,
+    labelKey: "ui.vertical.adult.label",
+    summaryKey: "ui.vertical.adult.summary",
   },
 ];
 

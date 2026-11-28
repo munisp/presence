@@ -182,6 +182,43 @@ export const ENGLISH_COPY: Readonly<Record<string, string>> = {
   "ui.vertical.serendipity.label": "Serendipity",
   "ui.vertical.serendipity.summary":
     "Serendipity windows: time-boxed openness to unplanned meets.",
+  // AMD-VXT-01..03 (b71): the twelve expansion verticals.
+  "ui.vertical.savings.label": "Savings",
+  "ui.vertical.savings.summary":
+    "Rotating savings circles (ajo/esusu): contribute on a schedule with people you trust, take the pot when your turn comes.",
+  "ui.vertical.estates.label": "Estates",
+  "ui.vertical.estates.summary":
+    "Estate and compound management: service-charge dues, visitor passes, facility bookings and resident notices.",
+  "ui.vertical.lending.label": "Lending",
+  "ui.vertical.lending.summary":
+    "Credit offers from licensed lenders: request an amount, see the terms before you accept, repay on schedule. 18+.",
+  "ui.vertical.insurance.label": "Insurance",
+  "ui.vertical.insurance.summary":
+    "Micro-insurance covers: health, device, travel and asset protection from licensed underwriters. 18+.",
+  "ui.vertical.events.label": "Events",
+  "ui.vertical.events.summary":
+    "Ticketed gatherings: discover events near you, buy a verified ticket with refund protection, check in at the door.",
+  "ui.vertical.jobs.label": "Jobs",
+  "ui.vertical.jobs.summary":
+    "Gig and shift work: find verified work nearby, agree terms up-front, get paid through milestone escrow.",
+  "ui.vertical.utilities.label": "Utilities",
+  "ui.vertical.utilities.summary":
+    "Bills and utilities: pay power, water, data and TV subscriptions from your wallet with receipted confirmation.",
+  "ui.vertical.investments.label": "Investments",
+  "ui.vertical.investments.summary":
+    "Investment products from licensed providers — off by default: enable it explicitly to see offers. 18+.",
+  "ui.vertical.logistics.label": "Logistics",
+  "ui.vertical.logistics.summary":
+    "Send and receive goods: delivery over marketplace escrow — the courier is paid when delivery confirms.",
+  "ui.vertical.education.label": "Education",
+  "ui.vertical.education.summary":
+    "Learning: vetted tutors, short courses and exam prep, booked and paid by milestone.",
+  "ui.vertical.health.label": "Health",
+  "ui.vertical.health.summary":
+    "Telemedicine access: a directory of vetted clinicians with appointment scheduling. The platform holds no medical records — what you tell a clinician stays with the clinician. 18+.",
+  "ui.vertical.adult.label": "Adult",
+  "ui.vertical.adult.summary":
+    "Adult services adjacent to dating — off by default: enable it explicitly to see verified-adult providers. Strictly 18+.",
   // SRS Addendum 001 (b60) — barter swap surfaces (AMD-SWP).
   "ui.swaps.title": "Swap board",
   "ui.swaps.create": "Offer a swap",

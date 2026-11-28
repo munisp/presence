@@ -356,9 +356,10 @@ def test_parity_mirrors_carry_the_services_mapping():
     assert "VerticalServices" in GO
     assert "Vertical::Services" in RUST
     assert '("services", False, True, False, True, 45)' in PYREF
-    # The Rust arrays are re-bound (the b60 lesson).
-    assert "[CatalogueEntry; 10]" in RUST
-    assert "[(&str, Vertical); 19]" in RUST
+    # The Rust arrays are re-bound (the b60 lesson; b71 grew the catalogue
+    # 10 -> 22 and the template rules 19 -> 31).
+    assert "[CatalogueEntry; 22]" in RUST
+    assert "[(&str, Vertical); 31]" in RUST
 
 
 # ------------------------------------------------------------------ client ---

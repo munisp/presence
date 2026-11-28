@@ -498,16 +498,53 @@ def main() -> int:
     out = scalar("SELECT set_user_verticals(%s::jsonb, %s)",
                  ('{"dating": true}', "settings"), user=unv)
     r.check("verticals_enable_requires_kyc", out == "kyc_required", out)
-    # The read model: ten rows in catalogue order with effective state.
+    # Batch 71 (AMD-VXT-01..03): the expansion rows join the catalogue.
+    # The two deliberate opt-ins resolve off by default even for a fully
+    # verified adult; the other expansion verticals default on.
+    r.check("verticals_expansion_investments_opt_in",
+            scalar("SELECT vertical_enabled(%s)", ("investments",), user=d1)
+            is False)
+    r.check("verticals_expansion_adult_opt_in",
+            scalar("SELECT vertical_enabled(%s)", ("adult",), user=d1)
+            is False)
+    r.check("verticals_expansion_default_on",
+            scalar("SELECT vertical_enabled(%s)", ("savings",), user=d1)
+            is True)
+    # A verified adult can enable the adult vertical explicitly.
+    out = scalar("SELECT set_user_verticals(%s::jsonb, %s)",
+                 ('{"adult": true}', "settings"), user=d1)
+    r.check("verticals_expansion_adult_enable", out == "updated", out)
+    r.check("verticals_expansion_adult_enabled",
+            scalar("SELECT vertical_enabled(%s)", ("adult",), user=d1)
+            is True)
+    # An underage caller can never enable an adult-gated expansion
+    # vertical, even with verified KYC.
+    kid = str(uuid.uuid4())
+    q("INSERT INTO users (user_id, birth_year, kyc_state)"
+      " VALUES (%s, extract(year FROM now())::int - 17, 'verified')",
+      (kid,))
+    out = scalar("SELECT set_user_verticals(%s::jsonb, %s)",
+                 ('{"adult": true}', "settings"), user=kid)
+    r.check("verticals_expansion_underage_refused",
+            out == "underage", out)
+    # A non-KYC caller can never enable a KYC-gated expansion vertical.
+    out = scalar("SELECT set_user_verticals(%s::jsonb, %s)",
+                 ('{"savings": true}', "settings"), user=unv)
+    r.check("verticals_expansion_enable_requires_kyc",
+            out == "kyc_required", out)
+    # The read model: twenty-two rows in catalogue order with effective
+    # state (the batch-71 expansion appended at sort 90..200).
     rows = q("SELECT vertical, locked, eligible, enabled, explicit_choice"
              " FROM list_my_verticals()", (), user=d1)
     r.check("verticals_read_model_shape",
-            len(rows) == 10
+            len(rows) == 22
             and rows[0][0] == "discovery" and rows[0][1] is True
             and [str(x[0]) for x in rows] == [
                 "discovery", "venues", "groups", "dating", "marketplace",
                 "services", "payments", "trust", "introductions",
-                "serendipity"],
+                "serendipity", "savings", "estates", "lending",
+                "insurance", "events", "jobs", "utilities", "investments",
+                "logistics", "education", "health", "adult"],
             str(rows[:2]))
 
     # -------------------------------------- phase 8c: barter swaps -------
@@ -992,12 +1029,13 @@ def main() -> int:
             and rec_svc["stuckServices"] == 0,
             str(rec_svc)[:200])
 
-    # AMD-SVC-01: `services` is the tenth catalogue vertical (sort 45) and
-    # resolves through the vertical_enabled definer like every other.
+    # AMD-SVC-01: `services` holds its catalogue row (sort 45) and resolves
+    # through the vertical_enabled definer like every other. Batch 71 grew
+    # the catalogue to twenty-two rows (AMD-VXT-01).
     r.check("svc_vertical_catalogue_row",
             scalar("SELECT sort_order FROM vertical_catalogue"
                    " WHERE vertical = 'services'") == 45
-            and scalar("SELECT count(*) FROM vertical_catalogue") == 10)
+            and scalar("SELECT count(*) FROM vertical_catalogue") == 22)
     r.check("svc_vertical_default_on",
             scalar("SELECT vertical_enabled('services')", (),
                    user=svc1) is True)

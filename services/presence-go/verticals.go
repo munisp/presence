@@ -4,12 +4,13 @@ import "strings"
 
 // AMD-VERT-01..05: vertical feature flags — Go parity mirror.
 //
-// The SQL catalogue (db/migrations/0034_vertical_flags.sql) is the source
-// of truth; services/edge/src/verticals.ts is the edge gate; this file is
-// the Go-services mirror so the presence/venue/consent cores reason about
-// the same ten verticals the edge enforces. The batch-59/61 tests pin the
-// SQL seed, the edge mirror, the client mirror, this file and the Rust
-// mirror to the same keys, order, locked core and gates.
+// The SQL catalogue (db/migrations/0034_vertical_flags.sql + the services
+// row in 0036 + the twelve expansion rows in 0041) is the source of truth;
+// services/edge/src/verticals.ts is the edge gate; this file is the
+// Go-services mirror so the presence/venue/consent cores reason about the
+// same twenty-two verticals the edge enforces. The batch-59/61/71 tests
+// pin the SQL seed, the edge mirror, the client mirror, this file and the
+// Rust mirror to the same keys, order, locked core and gates.
 
 // Vertical names one product vertical of the platform.
 type Vertical string
@@ -25,6 +26,19 @@ const (
 	VerticalTrust         Vertical = "trust"
 	VerticalIntroductions Vertical = "introductions"
 	VerticalSerendipity   Vertical = "serendipity"
+	// AMD-VXT-01: the twelve expansion verticals (migration 0041).
+	VerticalSavings     Vertical = "savings"
+	VerticalEstates     Vertical = "estates"
+	VerticalLending     Vertical = "lending"
+	VerticalInsurance   Vertical = "insurance"
+	VerticalEvents      Vertical = "events"
+	VerticalJobs        Vertical = "jobs"
+	VerticalUtilities   Vertical = "utilities"
+	VerticalInvestments Vertical = "investments"
+	VerticalLogistics   Vertical = "logistics"
+	VerticalEducation   Vertical = "education"
+	VerticalHealth      Vertical = "health"
+	VerticalAdult       Vertical = "adult"
 )
 
 // LockedVertical is the core that can never be narrowed.
@@ -52,6 +66,20 @@ var VerticalCatalogue = []VerticalCatalogueEntry{
 	{VerticalTrust, false, true, false, true, 60},
 	{VerticalIntroductions, false, true, false, true, 70},
 	{VerticalSerendipity, false, false, false, true, 80},
+	// AMD-VXT-01/02: all KYC-gated; lending, insurance, investments,
+	// health and adult also 18+; investments and adult default-off opt-ins.
+	{VerticalSavings, false, true, false, true, 90},
+	{VerticalEstates, false, true, false, true, 100},
+	{VerticalLending, false, true, true, true, 110},
+	{VerticalInsurance, false, true, true, true, 120},
+	{VerticalEvents, false, true, false, true, 130},
+	{VerticalJobs, false, true, false, true, 140},
+	{VerticalUtilities, false, true, false, true, 150},
+	{VerticalInvestments, false, true, true, false, 160},
+	{VerticalLogistics, false, true, false, true, 170},
+	{VerticalEducation, false, true, false, true, 180},
+	{VerticalHealth, false, true, true, true, 190},
+	{VerticalAdult, false, true, true, false, 200},
 }
 
 // CatalogueEntry returns the catalogue row for a vertical, or false.
@@ -111,6 +139,19 @@ var templateRules = []templateRule{
 	{"/v1/attestation", VerticalTrust},
 	{"/v1/introductions", VerticalIntroductions},
 	{"/v1/serendipity", VerticalSerendipity},
+	// AMD-VXT-04: the expansion prefixes (feature routes land in b72+).
+	{"/v1/savings", VerticalSavings},
+	{"/v1/estates", VerticalEstates},
+	{"/v1/lending", VerticalLending},
+	{"/v1/insurance", VerticalInsurance},
+	{"/v1/events", VerticalEvents},
+	{"/v1/jobs", VerticalJobs},
+	{"/v1/utilities", VerticalUtilities},
+	{"/v1/investments", VerticalInvestments},
+	{"/v1/logistics", VerticalLogistics},
+	{"/v1/education", VerticalEducation},
+	{"/v1/health", VerticalHealth},
+	{"/v1/adult", VerticalAdult},
 }
 
 // segmentPrefixMatch reports whether template begins with prefix on a

@@ -1,13 +1,14 @@
 /**
  * Vertical feature flags (SRS Addendum 001 — AMD-VERT-01..05).
  *
- * The SQL catalogue (0034_vertical_flags.sql) is the source of truth; this
- * module is the edge mirror: the same ten keys, the same locked core, and
+ * The SQL catalogue (0034_vertical_flags.sql + the services row in 0036 +
+ * the twelve expansion rows in 0041) is the source of truth; this module
+ * is the edge mirror: the same twenty-two keys, the same locked core, and
  * the route-template map the preHandler gate enforces. The client
  * (client/src/presence/verticalOnboarding.ts), the Go parity helper
  * (services/presence-go/verticals.go) and the Rust parity helper
  * (services/match-core/src/verticals.rs) carry the same catalogue — the
- * batch-59/61 tests pin all five together.
+ * batch-59/61/71 tests pin all five together.
  *
  * Gate semantics:
  *   - unmapped route templates are never gated (account, consent, profile,
@@ -24,7 +25,7 @@ import { FastifyReply, FastifyRequest } from "fastify";
 import { withRls } from "./auth.js";
 import { EdgeContext } from "./context.js";
 
-/** AMD-VERT-01: the ten verticals, in catalogue sort order. */
+/** AMD-VERT-01 + AMD-VXT-01: the twenty-two verticals, in catalogue sort order. */
 export const VERTICALS = [
   "discovery",
   "venues",
@@ -36,6 +37,18 @@ export const VERTICALS = [
   "trust",
   "introductions",
   "serendipity",
+  "savings",
+  "estates",
+  "lending",
+  "insurance",
+  "events",
+  "jobs",
+  "utilities",
+  "investments",
+  "logistics",
+  "education",
+  "health",
+  "adult",
 ] as const;
 
 export type Vertical = (typeof VERTICALS)[number];
@@ -82,6 +95,21 @@ const TEMPLATE_RULES: ReadonlyArray<readonly [RegExp, Vertical]> = [
   [/^\/v1\/introductions(\/|$)/, "introductions"],
   // serendipity windows.
   [/^\/v1\/serendipity(\/|$)/, "serendipity"],
+  // AMD-VXT-04: the twelve expansion verticals. Their feature routes land
+  // in batches b72+ under exactly these prefixes; the gate is complete
+  // before the first route arrives.
+  [/^\/v1\/savings(\/|$)/, "savings"],
+  [/^\/v1\/estates(\/|$)/, "estates"],
+  [/^\/v1\/lending(\/|$)/, "lending"],
+  [/^\/v1\/insurance(\/|$)/, "insurance"],
+  [/^\/v1\/events(\/|$)/, "events"],
+  [/^\/v1\/jobs(\/|$)/, "jobs"],
+  [/^\/v1\/utilities(\/|$)/, "utilities"],
+  [/^\/v1\/investments(\/|$)/, "investments"],
+  [/^\/v1\/logistics(\/|$)/, "logistics"],
+  [/^\/v1\/education(\/|$)/, "education"],
+  [/^\/v1\/health(\/|$)/, "health"],
+  [/^\/v1\/adult(\/|$)/, "adult"],
 ];
 
 /** Resolve the vertical a route template belongs to, or null when ungated. */

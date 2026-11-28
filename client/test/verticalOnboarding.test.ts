@@ -16,37 +16,44 @@ import {
 
 test("AMD-VERT-01: the catalogue mirrors the SQL seed and the edge mirror", () => {
   // Cross-pinned: the SQL seed is the source of truth; the edge mirrors it.
-  // The batch-59 nine seed in 0034; batch 61's services row rides 0036.
+  // The batch-59 nine seed in 0034; batch 61's services row rides 0036;
+  // batch 71's twelve expansion rows ride 0041 (AMD-VXT-01..03).
   const migration = readFileSync("../db/migrations/0034_vertical_flags.sql", "utf8")
-    + readFileSync("../db/migrations/0036_service_bookings.sql", "utf8");
+    + readFileSync("../db/migrations/0036_service_bookings.sql", "utf8")
+    + readFileSync("../db/migrations/0041_vertical_expansion.sql", "utf8");
   const edge = readFileSync("../services/edge/src/verticals.ts", "utf8");
   assert.deepEqual([...VERTICALS], [
     "discovery", "venues", "groups", "dating", "marketplace",
     "services", "payments", "trust", "introductions", "serendipity",
+    "savings", "estates", "lending", "insurance", "events", "jobs",
+    "utilities", "investments", "logistics", "education", "health", "adult",
   ]);
   for (const v of VERTICALS) {
     assert.ok(migration.includes(`('${v}',`), `seed: ${v}`);
     assert.ok(edge.includes(`"${v}"`), `edge: ${v}`);
   }
   assert.equal(LOCKED_VERTICAL, "discovery");
-  assert.equal(VERTICAL_CATALOGUE.length, 10);
+  assert.equal(VERTICAL_CATALOGUE.length, 22);
   assert.equal(VERTICAL_CATALOGUE[0].vertical, "discovery");
   assert.equal(VERTICAL_CATALOGUE[0].locked, true);
   // Sort order is strictly increasing and matches the seed.
   for (let i = 1; i < VERTICAL_CATALOGUE.length; i++) {
     assert.ok(VERTICAL_CATALOGUE[i].sortOrder > VERTICAL_CATALOGUE[i - 1].sortOrder);
   }
-  // Every vertical ships default-on; dating alone gates on adult status.
+  // Default-on everywhere except the two AMD-VXT-02 deliberate opt-ins.
   for (const e of VERTICAL_CATALOGUE) {
-    assert.equal(e.defaultEnabled, true, e.vertical);
+    const optIn = e.vertical === "investments" || e.vertical === "adult";
+    assert.equal(e.defaultEnabled, !optIn, e.vertical);
   }
   assert.equal(
     VERTICAL_CATALOGUE.filter((e) => e.requiresAdult).map((e) => e.vertical).join(","),
-    "dating",
+    "dating,lending,insurance,investments,health,adult",
   );
   assert.equal(
     VERTICAL_CATALOGUE.filter((e) => e.requiresKyc).map((e) => e.vertical).join(","),
-    "groups,dating,marketplace,services,payments,trust,introductions",
+    "groups,dating,marketplace,services,payments,trust,introductions," +
+    "savings,estates,lending,insurance,events,jobs,utilities,investments," +
+    "logistics,education,health,adult",
   );
 });
 
@@ -59,7 +66,7 @@ const ROWS: VerticalFlagState[] = [
 
 test("AMD-VERT-04: toggle items render locked, ineligible and live rows", () => {
   const items = verticalToggleItems(ROWS);
-  assert.equal(items.length, 10); // the full catalogue, always
+  assert.equal(items.length, 22); // the full catalogue, always
   const discovery = items[0];
   assert.equal(discovery.vertical, "discovery");
   assert.equal(discovery.toggleable, false);

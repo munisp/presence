@@ -3325,7 +3325,7 @@ paths:
                       properties:
                         vertical:
                           type: string
-                          enum: [discovery, venues, groups, dating, marketplace, services, payments, trust, introductions, serendipity]
+                          enum: [discovery, venues, groups, dating, marketplace, services, payments, trust, introductions, serendipity, savings, estates, lending, insurance, events, jobs, utilities, investments, logistics, education, health, adult]
                         label: { type: string }
                         summary: { type: string }
                         locked: { type: boolean }
@@ -3367,6 +3367,18 @@ paths:
                     trust: { type: boolean }
                     introductions: { type: boolean }
                     serendipity: { type: boolean }
+                    savings: { type: boolean }
+                    estates: { type: boolean }
+                    lending: { type: boolean }
+                    insurance: { type: boolean }
+                    events: { type: boolean }
+                    jobs: { type: boolean }
+                    utilities: { type: boolean }
+                    investments: { type: boolean }
+                    logistics: { type: boolean }
+                    education: { type: boolean }
+                    health: { type: boolean }
+                    adult: { type: boolean }
                     discovery: { type: boolean }
                 source: { type: string, enum: [onboarding, settings] }
       responses:

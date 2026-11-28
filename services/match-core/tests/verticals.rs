@@ -8,7 +8,7 @@ use match_core::verticals::{
 
 #[test]
 fn catalogue_shape() {
-    assert_eq!(CATALOGUE.len(), 10);
+    assert_eq!(CATALOGUE.len(), 22);
     assert_eq!(CATALOGUE[0].vertical, Vertical::Discovery);
     assert!(CATALOGUE[0].locked);
     assert_eq!(LOCKED_VERTICAL, Vertical::Discovery);
@@ -16,7 +16,10 @@ fn catalogue_shape() {
     for e in CATALOGUE.iter() {
         assert!(e.sort_order > prev, "sort order strictly increasing");
         prev = e.sort_order;
-        assert!(e.default_enabled, "every vertical ships default-on");
+        // Default-on everywhere except the two AMD-VXT-02 deliberate
+        // opt-ins (investments, adult).
+        let opt_in = matches!(e.vertical, Vertical::Investments | Vertical::Adult);
+        assert_ne!(e.default_enabled, opt_in, "{} default posture", e.sort_order);
     }
 }
 
@@ -41,6 +44,18 @@ fn resolver_semantics() {
         Vertical::Trust,
         Vertical::Introductions,
         Vertical::Serendipity,
+        Vertical::Savings,
+        Vertical::Estates,
+        Vertical::Lending,
+        Vertical::Insurance,
+        Vertical::Events,
+        Vertical::Jobs,
+        Vertical::Utilities,
+        Vertical::Investments,
+        Vertical::Logistics,
+        Vertical::Education,
+        Vertical::Health,
+        Vertical::Adult,
     ] {
         assert_eq!(catalogue_entry(v).vertical, v);
     }
@@ -48,7 +63,7 @@ fn resolver_semantics() {
 
 #[test]
 fn template_mapping() {
-    let gated: [(&str, Vertical); 24] = [
+    let gated: [(&str, Vertical); 36] = [
         ("/v1/dating/preferences", Vertical::Dating),
         ("/v1/dating", Vertical::Dating),
         ("/v1/marketplace/listings/mine", Vertical::Marketplace),
@@ -73,6 +88,19 @@ fn template_mapping() {
         ("/v1/venues/:venueId/rooms", Vertical::Venues),
         ("/v1/venues/abc123/rooms", Vertical::Venues),
         ("/v1/groups/:tableId/stake", Vertical::Groups),
+        // AMD-VXT-04: the twelve expansion prefixes gate ahead of their routes.
+        ("/v1/savings/circles", Vertical::Savings),
+        ("/v1/estates", Vertical::Estates),
+        ("/v1/lending/offers", Vertical::Lending),
+        ("/v1/insurance", Vertical::Insurance),
+        ("/v1/events/:eventId/tickets", Vertical::Events),
+        ("/v1/jobs", Vertical::Jobs),
+        ("/v1/utilities/bills", Vertical::Utilities),
+        ("/v1/investments", Vertical::Investments),
+        ("/v1/logistics/deliveries", Vertical::Logistics),
+        ("/v1/education", Vertical::Education),
+        ("/v1/health/providers", Vertical::Health),
+        ("/v1/adult", Vertical::Adult),
     ];
     for (template, want) in gated {
         assert_eq!(vertical_for_template(template), Some(want), "{template}");

@@ -1581,6 +1581,42 @@ def main() -> int:
         and (ROOT / "tests" / "test_batch70.py").exists(),
     )
 
+    # ---------------------------------------------------- batch 71 --------
+    vxt_mig_path = ROOT / "db" / "migrations" / "0041_vertical_expansion.sql"
+    vxt_mig_src = vxt_mig_path.read_text() if vxt_mig_path.exists() else ""
+    check(
+        "AMD-VXT-01/02 catalogue expansion: twelve rows, gate posture, two default-off opt-ins",
+        all(anchor in vxt_mig_src for anchor in (
+            "('savings', 'Savings'",
+            "('estates', 'Estates'",
+            "('lending', 'Lending'",
+            "('insurance', 'Insurance'",
+            "('events', 'Events'",
+            "('jobs', 'Jobs'",
+            "('utilities', 'Utilities'",
+            "('investments', 'Investments'",
+            "('logistics', 'Logistics'",
+            "('education', 'Education'",
+            "('health', 'Health'",
+            "('adult', 'Adult'",
+            "false, true, true, false, 160)",
+            "false, true, true, false, 200)",
+        )),
+    )
+    check(
+        "batch-71 migration rides both initdb mounts as 43",
+        "=db/migrations/0041_vertical_expansion.sql" in k8s_readme_src
+        and "/docker-entrypoint-initdb.d/43_vertical_expansion.sql:ro"
+        in compose_src,
+    )
+    check(
+        "batch-71 docs + tests: addendum AMD-VXT, OpenAPI enum, pytest mirror",
+        "AMD-VXT-04" in (ROOT / "docs" / "spec" / "srs-addendum-001.md").read_text()
+        and "investments, logistics, education, health, adult]"
+        in (ROOT / "docs" / "api" / "openapi.yaml").read_text()
+        and (ROOT / "tests" / "test_batch71.py").exists(),
+    )
+
     print()
     if failures:
         print(f"{len(failures)} check(s) FAILED")

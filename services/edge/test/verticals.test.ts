@@ -13,10 +13,12 @@ import {
   verticalGate,
 } from "../src/verticals.js";
 
-test("AMD-VERT-01: the ten verticals, locked core first", () => {
+test("AMD-VERT-01 + AMD-VXT-01: the twenty-two verticals, locked core first", () => {
   assert.deepEqual([...VERTICALS], [
     "discovery", "venues", "groups", "dating", "marketplace",
     "services", "payments", "trust", "introductions", "serendipity",
+    "savings", "estates", "lending", "insurance", "events", "jobs",
+    "utilities", "investments", "logistics", "education", "health", "adult",
   ]);
   assert.equal(LOCKED_VERTICAL, "discovery");
 });
@@ -58,6 +60,20 @@ test("AMD-VERT-03: route templates map to their vertical", () => {
     ["/v1/venues/:venueId/rooms", "venues"],
     ["/v1/groups/:tableId/stake", "groups"],
     ["/v1/groups/:tableId/stake/refund", "groups"],
+    // AMD-VXT-04: the twelve expansion prefixes gate ahead of their routes.
+    ["/v1/savings", "savings"],
+    ["/v1/savings/circles/:circleId/join", "savings"],
+    ["/v1/estates/:estateId/dues", "estates"],
+    ["/v1/lending/offers", "lending"],
+    ["/v1/insurance/covers", "insurance"],
+    ["/v1/events/:eventId/tickets", "events"],
+    ["/v1/jobs/:jobId/apply", "jobs"],
+    ["/v1/utilities/bills", "utilities"],
+    ["/v1/investments/products", "investments"],
+    ["/v1/logistics/deliveries", "logistics"],
+    ["/v1/education/tutors", "education"],
+    ["/v1/health/providers", "health"],
+    ["/v1/adult/providers", "adult"],
   ];
   for (const [template, vertical] of gated) {
     assert.equal(verticalForTemplate(template), vertical, template);

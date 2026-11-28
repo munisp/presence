@@ -6,8 +6,8 @@ import "testing"
 // the edge gate. The cross-language pins live in tests/test_batch59.py.
 
 func TestCatalogueShape(t *testing.T) {
-	if len(VerticalCatalogue) != 10 {
-		t.Fatalf("catalogue has %d entries, want 10", len(VerticalCatalogue))
+	if len(VerticalCatalogue) != 22 {
+		t.Fatalf("catalogue has %d entries, want 22", len(VerticalCatalogue))
 	}
 	if VerticalCatalogue[0].Vertical != VerticalDiscovery || !VerticalCatalogue[0].Locked {
 		t.Fatalf("first catalogue entry must be the locked core, got %+v", VerticalCatalogue[0])
@@ -18,8 +18,11 @@ func TestCatalogueShape(t *testing.T) {
 			t.Fatalf("sort order must be strictly increasing, got %d after %d", e.SortOrder, prev)
 		}
 		prev = e.SortOrder
-		if !e.DefaultEnabled {
-			t.Fatalf("%s: every vertical ships default-on (backward compatibility)", e.Vertical)
+		// Default-on everywhere except the two AMD-VXT-02 deliberate
+		// opt-ins (investments, adult).
+		optIn := e.Vertical == VerticalInvestments || e.Vertical == VerticalAdult
+		if e.DefaultEnabled == optIn {
+			t.Fatalf("%s: default_enabled=%v, want %v", e.Vertical, e.DefaultEnabled, !optIn)
 		}
 	}
 }
@@ -78,6 +81,19 @@ func TestVerticalForTemplate(t *testing.T) {
 		{"/v1/venues/:venueId/rooms", VerticalVenues, true},
 		{"/v1/venues/abc123/rooms", VerticalVenues, true},
 		{"/v1/groups/:tableId/stake", VerticalGroups, true},
+		// AMD-VXT-04: the twelve expansion prefixes gate ahead of their routes.
+		{"/v1/savings/circles", VerticalSavings, true},
+		{"/v1/estates", VerticalEstates, true},
+		{"/v1/lending/offers", VerticalLending, true},
+		{"/v1/insurance", VerticalInsurance, true},
+		{"/v1/events/:eventId/tickets", VerticalEvents, true},
+		{"/v1/jobs", VerticalJobs, true},
+		{"/v1/utilities/bills", VerticalUtilities, true},
+		{"/v1/investments", VerticalInvestments, true},
+		{"/v1/logistics/deliveries", VerticalLogistics, true},
+		{"/v1/education", VerticalEducation, true},
+		{"/v1/health/providers", VerticalHealth, true},
+		{"/v1/adult", VerticalAdult, true},
 		// Ungated: core discovery, account, moderation, ops surfaces.
 		{"/v1/presence", "", false},
 		{"/v1/account/verticals", "", false},

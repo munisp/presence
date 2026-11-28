@@ -5202,6 +5202,210 @@ paths:
         "404": { description: Unknown booking. }
         "409": { description: The booking is not disputed. }
         "503": { description: Wallet rail disabled (AMD-PAY-15). }
+  /v1/savings/circles:
+    post:
+      summary: Create a savings circle (AMD-SAV-01)
+      description: >-
+        Rotating savings (ajo/esusu): a fixed roster contributes the same
+        amount every round and each round the whole pot pays to one member
+        in slot order. The creator takes slot 1. No value moves at
+        creation — the caller must be KYC-verified.
+      parameters: [{ $ref: "#/components/parameters/IdempotencyKey" }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [contributionMinor, cadence, capacity]
+              additionalProperties: false
+              properties:
+                contributionMinor:
+                  type: integer
+                  minimum: 1
+                  maximum: 5000000
+                  description: The per-round contribution in minor units (NGN only).
+                cadence: { type: string, enum: [weekly, monthly] }
+                capacity:
+                  type: integer
+                  minimum: 2
+                  maximum: 24
+                  description: The roster size; the rotation runs one round per slot.
+      responses:
+        "201": { description: Created; returns the circle id. }
+        "400": { description: Invalid body. }
+        "403": { description: KYC required. }
+        "422": { description: Invalid amount, cadence or capacity. }
+  /v1/savings/circles/mine:
+    get:
+      summary: List my savings circles (AMD-SAV-01)
+      description: >-
+        The circles the caller belongs to, newest first. Member only —
+        RLS enforces it.
+      responses:
+        "200": { description: The caller's savings circles. }
+  /v1/savings/circles/open:
+    get:
+      summary: Browse open savings circles (AMD-SAV-01)
+      description: >-
+        Circles accepting members, newest first — the join surface. RLS
+        limits the read to circles in the open state; roster terms are
+        structured only (contribution, cadence, capacity).
+      responses:
+        "200": { description: Open savings circles. }
+  /v1/savings/circles/{circleId}:
+    get:
+      summary: Read one savings circle (AMD-SAV-01/06)
+      description: >-
+        Member-only for active circles; open circles are previewable so a
+        member can inspect the terms before joining. Returns the circle,
+        the roster in slot order, the contributions and the append-only
+        event stream, oldest first. A read outside the policy answers 404
+        — circle existence is never leaked.
+      parameters:
+        - name: circleId
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        "200": { description: The circle, roster, contributions and events. }
+        "404": { description: Unknown circle, or the caller may not read it. }
+  /v1/savings/circles/{circleId}/join:
+    post:
+      summary: Join an open savings circle (AMD-SAV-01)
+      description: >-
+        Takes the next slot in join order. The caller must be
+        KYC-verified; a block against any current member refuses. No value
+        moves — the commitment begins with the first contribution.
+      parameters:
+        - name: circleId
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+        - { $ref: "#/components/parameters/IdempotencyKey" }
+      responses:
+        "201": { description: Joined; returns the assigned slot. }
+        "403": { description: KYC required or blocked. }
+        "404": { description: Unknown circle. }
+        "409": { description: Already a member, the circle is full, or it is not open. }
+  /v1/savings/circles/{circleId}/start:
+    post:
+      summary: Start a full savings circle (AMD-SAV-01)
+      description: >-
+        Creator-only, full circles only. The roster freezes and the
+        rotation opens at round 1. No value moves.
+      parameters:
+        - name: circleId
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+        - { $ref: "#/components/parameters/IdempotencyKey" }
+      responses:
+        "200": { description: Started; returns the new state. }
+        "403": { description: The caller is not the creator. }
+        "404": { description: Unknown circle. }
+        "409": { description: The circle is not open, or the roster is not full. }
+  /v1/savings/circles/{circleId}/contribute:
+    post:
+      summary: Contribute to the current round (AMD-SAV-02)
+      description: >-
+        The caller's wallet hold IS the round commitment (AMD-PAY-12). One
+        contribution per member per round — a retry answers
+        already_contributed, never a second hold.
+      parameters:
+        - name: circleId
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+        - { $ref: "#/components/parameters/IdempotencyKey" }
+      responses:
+        "201": { description: Contributed; returns the contribution id. }
+        "403": { description: KYC required or the rail gate is off. }
+        "404": { description: Unknown circle. }
+        "409": { description: Not active, not a member, member defaulted, or already contributed. }
+        "422": { description: No active wallet or insufficient funds. }
+        "503": { description: Wallet rail disabled (AMD-PAY-15). }
+  /v1/savings/circles/{circleId}/settle:
+    post:
+      summary: Settle the current round (AMD-SAV-03)
+      description: >-
+        Deterministic: any active member may trigger the payout once every
+        active member holds a contribution for the round. The whole pot
+        pays to the round's slot holder; the last round completes the
+        circle, otherwise the round advances.
+      parameters:
+        - name: circleId
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+        - { $ref: "#/components/parameters/IdempotencyKey" }
+      responses:
+        "200": { description: Settled (or completed on the last round); returns the new state. }
+        "403": { description: The caller is not an active member. }
+        "404": { description: Unknown circle. }
+        "409": { description: The circle is not active, or the round is incomplete. }
+        "503": { description: Wallet rail disabled (AMD-PAY-15). }
+  /v1/savings/circles/{circleId}/dispute:
+    post:
+      summary: Dispute a savings circle (AMD-SAV-04)
+      description: >-
+        Any member, active circles only. The pending round's holds stay
+        reserved while moderation looks. No value moves — a dispute is
+        always available.
+      parameters:
+        - name: circleId
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+        - { $ref: "#/components/parameters/IdempotencyKey" }
+      responses:
+        "200": { description: Disputed; returns the new state. }
+        "403": { description: The caller is not a member. }
+        "404": { description: Unknown circle. }
+        "409": { description: The circle is not active. }
+  /v1/moderation/savings/disputed:
+    get:
+      summary: List disputed savings circles (AMD-SAV-04)
+      description: >-
+        Moderator-only. The savings dispute queue, oldest first — the
+        AMD-ESC-02 visibility discipline applied to savings.
+      responses:
+        "200": { description: The disputed savings queue. }
+        "403": { description: Moderator role required. }
+  /v1/moderation/savings/{circleId}/resolve:
+    post:
+      summary: Resolve a disputed savings circle (AMD-SAV-04)
+      description: >-
+        Moderator-only, disputed only, deterministic. "refund" voids the
+        pending round's held contributions back to their members and
+        cancels the circle. "release" pays whatever arrived for the pending
+        round to its slot holder, marks the members who did not contribute
+        defaulted, and resumes the rotation (or completes the circle on the
+        last round); a defaulted recipient refuses — refund instead.
+        Audited in the admin audit log.
+      parameters:
+        - name: circleId
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+        - { $ref: "#/components/parameters/IdempotencyKey" }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [decision]
+              additionalProperties: false
+              properties:
+                decision: { type: string, enum: [refund, release] }
+      responses:
+        "200": { description: Resolved; returns the new state. }
+        "400": { description: Invalid decision. }
+        "403": { description: Moderator role required. }
+        "404": { description: Unknown circle. }
+        "409": { description: The circle is not disputed, or the recipient defaulted. }
+        "503": { description: Wallet rail disabled (AMD-PAY-15). }
   /v1/account/onboarding:
     get:
       summary: Consumer onboarding stepper (AMD-ONB-06)

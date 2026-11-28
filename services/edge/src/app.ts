@@ -44,6 +44,7 @@ import { registerDatingRoutes } from "./routes/dating.js";
 import { registerMarketplaceRoutes } from "./routes/marketplace.js";
 import { registerBarterRoutes } from "./routes/barter.js";
 import { registerServiceRoutes } from "./routes/services.js";
+import { registerSavingsRoutes } from "./routes/savings.js";
 import { registerWalletRailRoutes } from "./routes/walletRail.js";
 import { registerRoomRoutes } from "./routes/rooms.js";
 import { registerScanRoutes } from "./routes/scan.js";
@@ -235,6 +236,9 @@ export async function buildApp(ctx: EdgeContext) {
     // AMD-SVC-01..05: services — bookings compose the b56 milestone escrow
     // inside withSettlement; start/dispute move no value (withRls).
     registerServiceRoutes(authed, ctx);
+    // AMD-SAV-01..06: savings circles — contribute/settle/resolve move value
+    // inside withSettlement; create/join/start/dispute move none (withRls).
+    registerSavingsRoutes(authed, ctx);
     // AMD-ONB-01..06: stakeholder onboarding — applicant surface on plain
     // RLS, the decision surface under withModerator; no value moves.
     registerOnboardingRoutes(authed, ctx);

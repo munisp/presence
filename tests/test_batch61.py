@@ -424,22 +424,26 @@ def test_openapi_post_windows():
     # request, venue activate (16 → 22), batch-63 KYC session + verdict
     # webhook (→ 24; batches 62/63 pin theirs separately), batch-69
     # WhatsApp webhook intake + link + verify (→ 27).
-    # batch-70 tile-bundle register + publish (→ 29).
+    # batch-70 tile-bundle register + publish (→ 29), batch-72 savings
+    # create + join + start + contribute + settle + dispute + resolve
+    # (→ 36).
     bond = OPENAPI.index("/v1/presence/bond:")
     dating = OPENAPI.index("/v1/dating/preferences:")
     esc = OPENAPI.index("/v1/moderation/escrow-resolutions:")
     comps = OPENAPI.index("components:")
     assert len(re.findall(r"\n    post:", OPENAPI[bond:dating])) == 18
     assert len(re.findall(r"\n    post:", OPENAPI[dating:esc])) == 10
-    assert len(re.findall(r"\n    post:", OPENAPI[esc:comps])) == 29
+    assert len(re.findall(r"\n    post:", OPENAPI[esc:comps])) == 36
 
 
 def test_every_service_openapi_post_declares_idempotency():
     # Batch 62 re-bounds the section end: the onboarding paths land between
     # the services block and components:, so the service window ends at the
-    # first batch-62 path.
+    # first batch-62 path. Batch 72 re-bounds it tighter: the savings block
+    # lands between services and onboarding, so the window ends at the
+    # first batch-72 path.
     start = OPENAPI.index("  /v1/services/bookings:")
-    section = OPENAPI[start:OPENAPI.index("  /v1/account/onboarding:", start)]
+    section = OPENAPI[start:OPENAPI.index("  /v1/savings/circles:", start)]
     posts = [m.start() for m in re.finditer(r"\n    post:", section)]
     assert len(posts) == 5  # book, start, confirm, dispute, moderation resolve
     misses = []

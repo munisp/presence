@@ -1617,6 +1617,33 @@ def main() -> int:
         and (ROOT / "tests" / "test_batch71.py").exists(),
     )
 
+    # ---------------------------------------------------- batch 72 --------
+    sav_mig_path = ROOT / "db" / "migrations" / "0042_savings.sql"
+    sav_mig_src = sav_mig_path.read_text() if sav_mig_path.exists() else ""
+    check(
+        "AMD-SAV-01..06 rotating savings circles: roster, holds, rotation, disputes, clocks",
+        all(anchor in sav_mig_src for anchor in (
+            "CREATE TABLE savings_circles (",
+            "CREATE TABLE savings_contributions (",
+            "CREATE OR REPLACE FUNCTION contribute_savings_round(",
+            "CREATE OR REPLACE FUNCTION settle_savings_round(",
+            "'openSavingsDisputes'",
+        )),
+    )
+    check(
+        "batch-72 migration rides both initdb mounts as 44",
+        "=db/migrations/0042_savings.sql" in k8s_readme_src
+        and "/docker-entrypoint-initdb.d/44_savings.sql:ro"
+        in compose_src,
+    )
+    check(
+        "batch-72 docs + tests: addendum AMD-SAV, OpenAPI savings block, pytest mirror",
+        "AMD-SAV-04" in (ROOT / "docs" / "spec" / "srs-addendum-001.md").read_text()
+        and "/v1/savings/circles:"
+        in (ROOT / "docs" / "api" / "openapi.yaml").read_text()
+        and (ROOT / "tests" / "test_batch72.py").exists(),
+    )
+
     print()
     if failures:
         print(f"{len(failures)} check(s) FAILED")

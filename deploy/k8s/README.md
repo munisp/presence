@@ -73,6 +73,7 @@ kubectl -n presence create configmap postgres-initdb \
   --from-file=41_whatsapp.sql=db/migrations/0039_whatsapp.sql \
   --from-file=42_map_bundles.sql=db/migrations/0040_map_bundles.sql \
   --from-file=43_vertical_expansion.sql=db/migrations/0041_vertical_expansion.sql \
+  --from-file=44_savings.sql=db/migrations/0042_savings.sql \
   --from-file=zz_backup_access.sh=deploy/postgres/initdb/zz_backup_access.sh \
   --dry-run=client -o yaml | kubectl apply -f -
 kubectl -n presence create configmap keycloak-realms \

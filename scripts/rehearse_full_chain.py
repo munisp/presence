@@ -1922,6 +1922,280 @@ def main() -> int:
         r.check("map_register_needs_ops_warm",
                 "venue-ops gate required" in str(exc), str(exc)[:200])
 
+    # ------------------------- phase 8j: rotating savings circles ---------
+    # AMD-SAV-01..06: roster-ordered rotation over wallet holds — the slot
+    # IS the payout order, every value move rides the settlement gate,
+    # disputes stay available with the rail down, and the ghost clock
+    # cleans circles that never start.
+    sav1, sav2, sav3, sav4 = mkuser(), mkuser(), mkuser(), mkuser()
+    nk = str(uuid.uuid4())
+    q("INSERT INTO users (user_id, birth_year, kyc_state)"
+      " VALUES (%s, 1990, 'pending')", (nk,))
+    wallets[sav1] = wallet_of(sav1)
+    wallets[sav2] = wallet_of(sav2)
+    wallets[sav3] = wallet_of(sav3)
+    FUNDED[sav1] = 3_000_000
+    FUNDED[sav2] = 2_000_000
+    FUNDED[sav3] = 1_000_000
+    fund(wallets[sav1], FUNDED[sav1], "rehearsal-fund-sav1-01")
+    fund(wallets[sav2], FUNDED[sav2], "rehearsal-fund-sav2-01")
+    fund(wallets[sav3], FUNDED[sav3], "rehearsal-fund-sav3-01")
+
+    # Refusals the create definer owns: no caller, KYC, amount, cadence,
+    # capacity.
+    rows = q("SELECT outcome FROM create_savings_circle"
+             " (%s, %s, %s::smallint)", (100_000, "weekly", 3))
+    r.check("sav_create_no_user", rows[0][0] == "forbidden", str(rows))
+    rows = q("SELECT outcome FROM create_savings_circle"
+             " (%s, %s, %s::smallint)", (100_000, "weekly", 3), user=nk)
+    r.check("sav_create_kyc_required",
+            rows[0][0] == "kyc_required", str(rows))
+    rows = q("SELECT outcome FROM create_savings_circle"
+             " (%s, %s, %s::smallint)", (0, "weekly", 3), user=sav1)
+    r.check("sav_create_invalid_amount",
+            rows[0][0] == "invalid_amount", str(rows))
+    rows = q("SELECT outcome FROM create_savings_circle"
+             " (%s, %s, %s::smallint)", (100_000, "daily", 3), user=sav1)
+    r.check("sav_create_invalid_cadence",
+            rows[0][0] == "invalid_cadence", str(rows))
+    rows = q("SELECT outcome FROM create_savings_circle"
+             " (%s, %s, %s::smallint)", (100_000, "weekly", 25), user=sav1)
+    r.check("sav_create_invalid_capacity",
+            rows[0][0] == "invalid_capacity", str(rows))
+
+    # Flow A: a full capacity-3 rotation — two rounds settle in slot
+    # order, then the disputed third round resolves as a refund.
+    rows = q("SELECT outcome, circle_id FROM create_savings_circle"
+             " (%s, %s, %s::smallint)", (100_000, "weekly", 3), user=sav1)
+    r.check("sav_a_created", rows[0][0] == "created", str(rows))
+    ca = str(rows[0][1])
+    r.check("sav_a_creator_slot_one",
+            scalar("SELECT slot FROM savings_memberships"
+                   " WHERE circle_id = %s AND member = %s",
+                   (ca, sav1)) == 1)
+    rows = q("SELECT outcome, slot FROM join_savings_circle(%s)",
+             (ca,), user=sav2)
+    r.check("sav_a_sav2_joined",
+            rows[0][0] == "joined" and rows[0][1] == 2, str(rows))
+    rows = q("SELECT outcome FROM join_savings_circle(%s)", (ca,), user=sav2)
+    r.check("sav_a_double_join_refused",
+            rows[0][0] == "already_member", str(rows))
+    out = scalar("SELECT start_savings_circle(%s)", (ca,), user=sav1)
+    r.check("sav_a_start_not_full", out == "not_full", out)
+    rows = q("SELECT outcome, slot FROM join_savings_circle(%s)",
+             (ca,), user=sav3)
+    r.check("sav_a_sav3_joined",
+            rows[0][0] == "joined" and rows[0][1] == 3, str(rows))
+    rows = q("SELECT outcome FROM join_savings_circle(%s)", (ca,), user=sav4)
+    r.check("sav_a_circle_full", rows[0][0] == "circle_full", str(rows))
+    out = scalar("SELECT start_savings_circle(%s)", (ca,), user=sav2)
+    r.check("sav_a_start_creator_only", out == "forbidden", out)
+    out = scalar("SELECT start_savings_circle(%s)", (ca,), user=sav1)
+    r.check("sav_a_started", out == "started", out)
+    r.check("sav_a_round_one_opened",
+            scalar("SELECT current_round FROM savings_circles"
+                   " WHERE circle_id = %s", (ca,)) == 1
+            and scalar("SELECT round_opened_at IS NOT NULL"
+                       " FROM savings_circles WHERE circle_id = %s",
+                       (ca,)) is True)
+    rows = q("SELECT outcome FROM join_savings_circle(%s)", (ca,), user=sav4)
+    r.check("sav_join_active_refused",
+            rows[0][0] == "illegal_state", str(rows))
+
+    rows = q("SELECT outcome FROM contribute_savings_round(%s)",
+             (ca,), user=sav1)
+    r.check("sav_contribute_gate_off", rows[0][0] == "forbidden", str(rows))
+    rows = q("SELECT outcome FROM contribute_savings_round(%s)",
+             (ca,), user=sav4, settlement="on")
+    r.check("sav_contribute_not_a_member",
+            rows[0][0] == "not_a_member", str(rows))
+    rows = q("SELECT outcome, contribution_id FROM"
+             " contribute_savings_round(%s)",
+             (ca,), user=sav1, settlement="on")
+    r.check("sav_a_r1_sav1_contributed",
+            rows[0][0] == "contributed", str(rows))
+    rows = q("SELECT outcome FROM contribute_savings_round(%s)",
+             (ca,), user=sav1, settlement="on")
+    r.check("sav_contribute_twice_refused",
+            rows[0][0] == "already_contributed", str(rows))
+    rows = q("SELECT outcome FROM contribute_savings_round(%s)",
+             (ca,), user=sav2, settlement="on")
+    r.check("sav_a_r1_sav2_contributed",
+            rows[0][0] == "contributed", str(rows))
+    out = scalar("SELECT settle_savings_round(%s)",
+                 (ca,), user=sav1, settlement="on")
+    r.check("sav_settle_incomplete_round", out == "incomplete_round", out)
+    rows = q("SELECT outcome FROM contribute_savings_round(%s)",
+             (ca,), user=sav3, settlement="on")
+    r.check("sav_a_r1_sav3_contributed",
+            rows[0][0] == "contributed", str(rows))
+    out = scalar("SELECT settle_savings_round(%s)",
+                 (ca,), user=sav2, settlement="on")
+    r.check("sav_a_round_one_settled", out == "settled", out)
+    r.check("sav_a_slot_one_paid",
+            balance(wallets[sav1]) == 3_200_000
+            and balance(wallets[sav2]) == 1_900_000
+            and balance(wallets[sav3]) == 900_000
+            and scalar("SELECT current_round FROM savings_circles"
+                       " WHERE circle_id = %s", (ca,)) == 2
+            and scalar("SELECT count(*) FROM savings_contributions"
+                       " WHERE circle_id = %s AND round_no = 1"
+                       " AND state = 'settled'", (ca,)) == 3)
+
+    # Round 2 pays slot 2 — the roster order IS the payout order.
+    rows = q("SELECT outcome FROM contribute_savings_round(%s)",
+             (ca,), user=sav1, settlement="on")
+    r.check("sav_a_r2_sav1_contributed",
+            rows[0][0] == "contributed", str(rows))
+    rows = q("SELECT outcome FROM contribute_savings_round(%s)",
+             (ca,), user=sav2, settlement="on")
+    r.check("sav_a_r2_sav2_contributed",
+            rows[0][0] == "contributed", str(rows))
+    rows = q("SELECT outcome FROM contribute_savings_round(%s)",
+             (ca,), user=sav3, settlement="on")
+    r.check("sav_a_r2_sav3_contributed",
+            rows[0][0] == "contributed", str(rows))
+    out = scalar("SELECT settle_savings_round(%s)",
+                 (ca,), user=sav3, settlement="on")
+    r.check("sav_a_round_two_settled", out == "settled", out)
+    r.check("sav_a_slot_two_paid",
+            balance(wallets[sav2]) == 2_100_000
+            and balance(wallets[sav1]) == 3_100_000
+            and balance(wallets[sav3]) == 800_000
+            and scalar("SELECT current_round FROM savings_circles"
+                       " WHERE circle_id = %s", (ca,)) == 3)
+
+    # Round 3 never completes: one contribution held, a member disputes
+    # (no settlement gate on the dispute path), settle refuses, and
+    # moderation refunds the held contribution back to its owner.
+    rows = q("SELECT outcome FROM contribute_savings_round(%s)",
+             (ca,), user=sav1, settlement="on")
+    r.check("sav_a_r3_sav1_contributed",
+            rows[0][0] == "contributed", str(rows))
+    out = scalar("SELECT dispute_savings_circle(%s)", (ca,), user=sav2)
+    r.check("sav_a_disputed_without_gate", out == "disputed", out)
+    out = scalar("SELECT settle_savings_round(%s)",
+                 (ca,), user=sav1, settlement="on")
+    r.check("sav_settle_disputed_refused", out == "illegal_state", out)
+    out = scalar("SELECT resolve_savings_circle(%s, 'bogus')", (ca,),
+                 user=mod1, moderator="on", settlement="on")
+    r.check("sav_resolve_invalid_decision", out == "invalid_decision", out)
+    out = scalar("SELECT resolve_savings_circle(%s, 'refund')", (ca,),
+                 user=mod1, moderator="on", settlement="on")
+    r.check("sav_a_refund_resolved", out == "resolved", out)
+    r.check("sav_a_refund_conservation",
+            scalar("SELECT state FROM savings_circles"
+                   " WHERE circle_id = %s", (ca,)) == "cancelled"
+            and scalar("SELECT state FROM savings_contributions"
+                       " WHERE circle_id = %s AND round_no = 3"
+                       " AND member = %s", (ca, sav1)) == "refunded"
+            and balance(wallets[sav1]) == 3_100_000
+            and scalar("SELECT count(*) FROM wallet_holds h"
+                       " JOIN savings_contributions c"
+                       "   ON c.hold_id = h.hold_id"
+                       " WHERE c.circle_id = %s AND h.state = 'pending'",
+                       (ca,)) == 0)
+
+    # Flow B: a defaulted member — the janitor flags the stalled round,
+    # release pays the partial pot to the slot holder and marks the
+    # non-contributor defaulted; the circle resumes at round 2.
+    rows = q("SELECT outcome, circle_id FROM create_savings_circle"
+             " (%s, %s, %s::smallint)", (100_000, "weekly", 2), user=sav1)
+    r.check("sav_b_created", rows[0][0] == "created", str(rows))
+    cb = str(rows[0][1])
+    rows = q("SELECT outcome FROM join_savings_circle(%s)", (cb,), user=sav2)
+    r.check("sav_b_sav2_joined", rows[0][0] == "joined", str(rows))
+    out = scalar("SELECT start_savings_circle(%s)", (cb,), user=sav1)
+    r.check("sav_b_started", out == "started", out)
+    rows = q("SELECT outcome FROM contribute_savings_round(%s)",
+             (cb,), user=sav1, settlement="on")
+    r.check("sav_b_r1_sav1_contributed",
+            rows[0][0] == "contributed", str(rows))
+    conn.execute("SET session_replication_role = replica")
+    conn.execute("UPDATE savings_circles"
+                 "   SET round_opened_at = now() - interval '8 days'"
+                 " WHERE circle_id = %s", (cb,))
+    conn.execute("SET session_replication_role = DEFAULT")
+    n = scalar("SELECT expire_stale_savings()", (), settlement="on")
+    r.check("sav_b_stale_round_escalates", n == 1, str(n))
+    r.check("sav_b_disputed_by_clock",
+            scalar("SELECT state FROM savings_circles"
+                   " WHERE circle_id = %s", (cb,)) == "disputed")
+    out = scalar("SELECT resolve_savings_circle(%s, 'release')", (cb,),
+                 user=mod1, moderator="on", settlement="on")
+    r.check("sav_b_release_resolved", out == "resolved", out)
+    r.check("sav_b_partial_pot_paid",
+            scalar("SELECT state FROM savings_circles"
+                   " WHERE circle_id = %s", (cb,)) == "active"
+            and scalar("SELECT current_round FROM savings_circles"
+                       " WHERE circle_id = %s", (cb,)) == 2
+            and scalar("SELECT state FROM savings_memberships"
+                       " WHERE circle_id = %s AND member = %s",
+                       (cb, sav2)) == "defaulted"
+            and balance(wallets[sav1]) == 3_100_000
+            and scalar("SELECT count(*) FROM wallet_holds h"
+                       " JOIN savings_contributions c"
+                       "   ON c.hold_id = h.hold_id"
+                       " WHERE c.circle_id = %s AND h.state = 'pending'",
+                       (cb,)) == 0)
+
+    # Flow C: the ghost clock — an open circle never started cancels at
+    # 168 h with nobody's money moved.
+    rows = q("SELECT outcome, circle_id FROM create_savings_circle"
+             " (%s, %s, %s::smallint)", (50_000, "weekly", 2), user=sav4)
+    r.check("sav_c_created", rows[0][0] == "created", str(rows))
+    cc = str(rows[0][1])
+    conn.execute("SET session_replication_role = replica")
+    conn.execute("UPDATE savings_circles"
+                 "   SET created_at = now() - interval '169 hours'"
+                 " WHERE circle_id = %s", (cc,))
+    conn.execute("SET session_replication_role = DEFAULT")
+    n = scalar("SELECT expire_stale_savings()", (), settlement="on")
+    r.check("sav_ghost_circle_cancelled", n == 1, str(n))
+    r.check("sav_ghost_state_cancelled",
+            scalar("SELECT state FROM savings_circles"
+                   " WHERE circle_id = %s", (cc,)) == "cancelled"
+            and scalar("SELECT count(*) FROM savings_contributions"
+                       " WHERE circle_id = %s", (cc,)) == 0)
+
+    # The expirer refuses to run with the settlement rail off, and the
+    # event log is append-only.
+    try:
+        scalar("SELECT expire_stale_savings()")
+        r.check("sav_expire_requires_settlement", False, "no exception")
+    except Exception as exc:  # noqa: BLE001 — the expirer MUST raise
+        r.check("sav_expire_requires_settlement",
+                "AMD-SAV-05" in str(exc), str(exc)[:200])
+    try:
+        q("DELETE FROM savings_events")
+        r.check("sav_events_guard_blocks_delete", False, "no exception")
+    except Exception as exc:  # noqa: BLE001 — the guard MUST raise
+        r.check("sav_events_guard_blocks_delete",
+                "AMD-SAV-06" in str(exc), str(exc)[:200])
+
+    # AMD-SAV-06: the savings surface joins the DSAR export and the
+    # savings dispute/stuck queues join reconciliation.
+    exp = scalar("SELECT dsar_export(%s)", (sav1,), user=sav1)
+    r.check("sav_dsar_export",
+            exp is not None and "savings" in exp
+            and len(exp["savings"]) >= 2
+            and all("role" in c and "slot" in c and "contributions" in c
+                    for c in exp["savings"]),
+            str(exp)[:200])
+    rec_sav = scalar("SELECT wallet_reconciliation()", (),
+                     user=mod1, moderator="on")
+    r.check("sav_reconciliation_keys",
+            rec_sav is not None
+            and all(k in rec_sav for k in (
+                "openSavingsDisputes", "oldestSavingsDisputeSeconds",
+                "stuckSavingsRounds"))
+            and rec_sav["openSavingsDisputes"] == 0
+            and rec_sav["stuckSavingsRounds"] == 0,
+            str(rec_sav)[:200])
+    r.check("sav_vertical_default_on",
+            scalar("SELECT vertical_enabled('savings')", (),
+                   user=sav4) is True)
+
     # ------------------------- phase 9: reconciliation + guards + ledger ---
     rec = scalar("SELECT wallet_reconciliation()", (),
                  user=mod1, moderator="on")

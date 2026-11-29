@@ -5658,6 +5658,579 @@ def main() -> int:
                    " WHERE state = 'pending'") == 0)
 
 
+    # ------------------------- phase 8t: adult ------------------------------
+    # AMD-ADT-01..06: the strictest surface — a provider directory +
+    # session booking with NO free text anywhere (a listing is
+    # vocabulary, a rate and a duration; a booking is a timestamp), the
+    # session IS the escrow, KYC, age AND the default-OFF opt-in are
+    # re-proved on BOTH sides at booking, the directory is RLS-invisible
+    # to non-opted-in members, the provider confirms to stop the ghost
+    # clock, declining refunds inside the call, completing delegates to
+    # the escrow release, disputes inherit the AMD-ESC-01 four-eyes
+    # gate, and the clocks refund ghosted bookings and escalate stalled
+    # sessions. 18+ AND KYC AND explicit opt-in, default-OFF.
+    adt1 = mkuser()  # provider A — companionship, 500k, 60 min
+    adt6 = mkuser()  # provider B — entertainment, 1.5M (four-eyes)
+    adt7 = mkuser()  # provider C — massage_wellness, 300k (deactivate)
+    adt2, adt3, adt5 = mkuser(), mkuser(), mkuser()  # clients
+    adt4 = mkuser()  # never gets a wallet
+    for u in (adt1, adt6, adt7, adt2, adt3, adt5):
+        wallets[u] = wallet_of(u)
+    FUNDED[adt2] = 3_000_000
+    FUNDED[adt3] = 100_000
+    FUNDED[adt5] = 2_000_000
+    fund(wallets[adt2], FUNDED[adt2], "rehearsal-fund-adt2-01")
+    fund(wallets[adt3], FUNDED[adt3], "rehearsal-fund-adt3-01")
+    fund(wallets[adt5], FUNDED[adt5], "rehearsal-fund-adt5-01")
+
+    # AMD-ADT-01: the create refusal battery — every bound is the
+    # definer's, and adult is 18+ AND KYC AND an explicit opt-in: the
+    # catalogue row is default-OFF, the definer re-proves all three.
+    rows = q("SELECT outcome FROM create_adult_provider"
+             " ('companionship', 500000, 60::smallint)")
+    r.check("adt_create_no_user", rows[0][0] == "forbidden", str(rows))
+    rows = q("SELECT outcome FROM create_adult_provider"
+             " ('companionship', 500000, 60::smallint)", (), user=nk)
+    r.check("adt_create_kyc", rows[0][0] == "kyc_required", str(rows))
+    rows = q("SELECT outcome FROM create_adult_provider"
+             " ('companionship', 500000, 60::smallint)", (), user=under)
+    r.check("adt_create_adult", rows[0][0] == "adult_required", str(rows))
+    rows = q("SELECT outcome FROM create_adult_provider"
+             " ('companionship', 500000, 60::smallint)", (), user=adt1)
+    r.check("adt_create_opt_in", rows[0][0] == "opt_in_required",
+            str(rows))
+    # The default-OFF posture: a fresh verified adult does NOT see the
+    # vertical until they ask for it.
+    r.check("adt_vertical_default_off",
+            scalar("SELECT vertical_enabled('adult')", (),
+                   user=adt2) is False)
+    out = scalar("SELECT set_user_verticals('{\"adult\": true}'::jsonb,"
+                 " 'settings')", (), user=adt1)
+    r.check("adt_opt_in_provider_a", out == "updated", out)
+    rows = q("SELECT outcome FROM create_adult_provider"
+             " ('escort', 500000, 60::smallint)", (), user=adt1)
+    r.check("adt_create_bad_category",
+            rows[0][0] == "invalid_category", str(rows))
+    rows = q("SELECT outcome FROM create_adult_provider"
+             " ('companionship', 2000001, 60::smallint)", (), user=adt1)
+    r.check("adt_create_bad_rate", rows[0][0] == "invalid_rate", str(rows))
+    rows = q("SELECT outcome FROM create_adult_provider"
+             " ('companionship', 500000, 20::smallint)", (), user=adt1)
+    r.check("adt_create_bad_slot_minutes",
+            rows[0][0] == "invalid_slot_minutes", str(rows))
+    rows = q("SELECT outcome, provider_id FROM create_adult_provider"
+             " ('companionship', 500000, 60::smallint)", (), user=adt1)
+    r.check("adt_provider_a_created", rows[0][0] == "created", str(rows))
+    lst_a = str(rows[0][1])
+    rows = q("SELECT outcome FROM create_adult_provider"
+             " ('entertainment', 100000, 60::smallint)", (), user=adt1)
+    r.check("adt_create_duplicate", rows[0][0] == "duplicate_listing",
+            str(rows))
+    # The remaining providers and clients opt in; the RLS policy pins
+    # the same gate at the row level.
+    for u in (adt6, adt7, adt2, adt3, adt5, adt4):
+        out = scalar("SELECT set_user_verticals('{\"adult\": true}'::jsonb,"
+                     " 'settings')", (), user=u)
+        r.check("adt_opt_in", out == "updated", out)
+    r.check("adt_rls_directory_opted_only",
+            scalar("SELECT count(*) FROM pg_policies"
+                   " WHERE tablename = 'adult_providers'"
+                   "   AND position('vertical_enabled' in qual) > 0") == 1)
+
+    # The book refusal battery (AMD-ADT-02): the gate, KYC, age, the
+    # CALLER's opt-in, the provider, the self-booking, the provider's
+    # re-proved standings (KYC, age AND the opt-in), the block, the
+    # slot window, the overlap, the live duplicate, the money, the
+    # wallet.
+    rows = q("SELECT outcome FROM book_adult_session"
+             " (%s, now() + interval '2 hours')", (lst_a,), user=adt2)
+    r.check("adt_book_no_gate", rows[0][0] == "forbidden", str(rows))
+    rows = q("SELECT outcome FROM book_adult_session"
+             " (%s, now() + interval '2 hours')", (lst_a,),
+             settlement="on")
+    r.check("adt_book_no_user", rows[0][0] == "forbidden", str(rows))
+    rows = q("SELECT outcome FROM book_adult_session"
+             " (%s, now() + interval '2 hours')", (lst_a,), user=nk,
+             settlement="on")
+    r.check("adt_book_kyc", rows[0][0] == "kyc_required", str(rows))
+    rows = q("SELECT outcome FROM book_adult_session"
+             " (%s, now() + interval '2 hours')", (lst_a,), user=under,
+             settlement="on")
+    r.check("adt_book_adult", rows[0][0] == "adult_required", str(rows))
+    adt8 = mkuser()  # verified adult, never opts in
+    rows = q("SELECT outcome FROM book_adult_session"
+             " (%s, now() + interval '2 hours')", (lst_a,), user=adt8,
+             settlement="on")
+    r.check("adt_book_opt_in", rows[0][0] == "opt_in_required", str(rows))
+    rows = q("SELECT outcome FROM book_adult_session"
+             " (%s, now() + interval '2 hours')",
+             (str(uuid.uuid4()),), user=adt2, settlement="on")
+    r.check("adt_book_unknown", rows[0][0] == "unknown_provider",
+            str(rows))
+    rows = q("SELECT outcome FROM book_adult_session"
+             " (%s, now() + interval '2 hours')", (lst_a,), user=adt1,
+             settlement="on")
+    r.check("adt_book_self", rows[0][0] == "self_booking", str(rows))
+    # The provider's standings are re-proved at booking time — a
+    # provider whose KYC, age or OPT-IN moved since listing cannot be
+    # booked.
+    conn.execute("SET session_replication_role = replica")
+    conn.execute("UPDATE users SET kyc_state = 'pending'"
+                 " WHERE user_id = %s", (adt1,))
+    conn.execute("SET session_replication_role = DEFAULT")
+    rows = q("SELECT outcome FROM book_adult_session"
+             " (%s, now() + interval '2 hours')", (lst_a,), user=adt2,
+             settlement="on")
+    r.check("adt_book_provider_kyc_reproved",
+            rows[0][0] == "kyc_required", str(rows))
+    conn.execute("SET session_replication_role = replica")
+    conn.execute("UPDATE users SET kyc_state = 'verified',"
+                 " birth_year = 2015 WHERE user_id = %s", (adt1,))
+    conn.execute("SET session_replication_role = DEFAULT")
+    rows = q("SELECT outcome FROM book_adult_session"
+             " (%s, now() + interval '2 hours')", (lst_a,), user=adt2,
+             settlement="on")
+    r.check("adt_book_provider_adult_reproved",
+            rows[0][0] == "adult_required", str(rows))
+    conn.execute("SET session_replication_role = replica")
+    conn.execute("UPDATE users SET birth_year = 1990"
+                 " WHERE user_id = %s", (adt1,))
+    conn.execute("SET session_replication_role = DEFAULT")
+    out = scalar("SELECT set_user_verticals('{\"adult\": false}'::jsonb,"
+                 " 'settings')", (), user=adt1)
+    r.check("adt_provider_opted_out", out == "updated", out)
+    rows = q("SELECT outcome FROM book_adult_session"
+             " (%s, now() + interval '2 hours')", (lst_a,), user=adt2,
+             settlement="on")
+    r.check("adt_book_provider_opt_in_reproved",
+            rows[0][0] == "opt_in_required", str(rows))
+    out = scalar("SELECT set_user_verticals('{\"adult\": true}'::jsonb,"
+                 " 'settings')", (), user=adt1)
+    r.check("adt_provider_opted_back_in", out == "updated", out)
+    q("INSERT INTO blocks (blocker, blocked) VALUES (%s, %s)",
+      (adt5, adt1))
+    rows = q("SELECT outcome FROM book_adult_session"
+             " (%s, now() + interval '2 hours')", (lst_a,), user=adt5,
+             settlement="on")
+    r.check("adt_book_blocked", rows[0][0] == "blocked", str(rows))
+    q("DELETE FROM blocks WHERE blocker = %s AND blocked = %s",
+      (adt5, adt1))
+    rows = q("SELECT outcome FROM book_adult_session"
+             " (%s, now() - interval '1 hour')", (lst_a,), user=adt2,
+             settlement="on")
+    r.check("adt_book_past_slot", rows[0][0] == "invalid_slot", str(rows))
+    rows = q("SELECT outcome FROM book_adult_session"
+             " (%s, now() + interval '31 days')", (lst_a,), user=adt2,
+             settlement="on")
+    r.check("adt_book_far_slot", rows[0][0] == "invalid_slot", str(rows))
+    rows = q("SELECT outcome, session_id FROM book_adult_session"
+             " (%s, now() + interval '2 hours')", (lst_a,), user=adt2,
+             settlement="on")
+    r.check("adt_booked_a", rows[0][0] == "booked", str(rows))
+    ses_a = str(rows[0][1])
+    rows = q("SELECT outcome FROM book_adult_session"
+             " (%s, now() + interval '2 hours 15 minutes')", (lst_a,),
+             user=adt5, settlement="on")
+    r.check("adt_book_slot_overlap",
+            rows[0][0] == "slot_unavailable", str(rows))
+    rows = q("SELECT outcome FROM book_adult_session"
+             " (%s, now() + interval '4 hours')", (lst_a,), user=adt2,
+             settlement="on")
+    r.check("adt_book_duplicate", rows[0][0] == "duplicate_booking",
+            str(rows))
+    rows = q("SELECT outcome FROM book_adult_session"
+             " (%s, now() + interval '4 hours')", (lst_a,), user=adt3,
+             settlement="on")
+    r.check("adt_book_insufficient",
+            rows[0][0] == "insufficient_funds", str(rows))
+    rows = q("SELECT outcome FROM book_adult_session"
+             " (%s, now() + interval '4 hours')", (lst_a,), user=adt4,
+             settlement="on")
+    r.check("adt_book_wallet_unavailable",
+            rows[0][0] == "wallet_unavailable", str(rows))
+    # The composition: the session IS the escrow — one agreement, one
+    # milestone at the rate snapshot, parked not spent.
+    r.check("adt_session_is_the_escrow",
+            scalar("SELECT s.state FROM adult_sessions s"
+                   " WHERE s.session_id = %s", (ses_a,))
+            == "requested"
+            and scalar("SELECT e.state FROM escrow_agreements e"
+                       " JOIN adult_sessions s"
+                       "   ON s.escrow_id = e.escrow_id"
+                       " WHERE s.session_id = %s", (ses_a,))
+            == "active"
+            and scalar("SELECT count(*) FROM escrow_milestones m"
+                       " JOIN adult_sessions s"
+                       "   ON s.escrow_id = m.escrow_id"
+                       " WHERE s.session_id = %s"
+                       "   AND m.amount_minor = 500000", (ses_a,)) == 1)
+    r.check("adt_book_parked_not_spent",
+            balance(wallets[adt2]) == 3_000_000,
+            str(balance(wallets[adt2])))
+
+    # The session cadence (AMD-ADT-03): confirm (provider only, no
+    # gate), complete (client only, gated, delegates to the escrow
+    # release) — the single release completes both rows together.
+    out = scalar("SELECT complete_adult_session(%s)", (ses_a,),
+                 user=adt2, settlement="on")
+    r.check("adt_complete_before_confirm", out == "illegal_state", out)
+    out = scalar("SELECT confirm_adult_session(%s)", (ses_a,), user=adt2)
+    r.check("adt_confirm_provider_only", out == "forbidden", out)
+    out = scalar("SELECT confirm_adult_session(%s)", (ses_a,), user=adt1)
+    r.check("adt_confirmed_a", out == "confirmed", out)
+    out = scalar("SELECT confirm_adult_session(%s)", (ses_a,), user=adt1)
+    r.check("adt_confirm_twice", out == "illegal_state", out)
+    out = scalar("SELECT complete_adult_session(%s)", (ses_a,),
+                 user=adt1, settlement="on")
+    r.check("adt_complete_client_only", out == "forbidden", out)
+    out = scalar("SELECT complete_adult_session(%s)", (ses_a,), user=adt2)
+    r.check("adt_complete_no_gate", out == "forbidden", out)
+    out = scalar("SELECT complete_adult_session(%s)", (ses_a,),
+                 user=adt2, settlement="on")
+    r.check("adt_completed_a", out == "completed", out)
+    r.check("adt_a_completion",
+            scalar("SELECT state FROM adult_sessions"
+                   " WHERE session_id = %s", (ses_a,)) == "completed"
+            and scalar("SELECT e.state FROM escrow_agreements e"
+                       " JOIN adult_sessions s"
+                       "   ON s.escrow_id = e.escrow_id"
+                       " WHERE s.session_id = %s", (ses_a,))
+            == "completed"
+            and balance(wallets[adt1]) == 500_000
+            and balance(wallets[adt2]) == 2_500_000,
+            f"{balance(wallets[adt1])}/{balance(wallets[adt2])}")
+
+    # Declining refunds inside the one call (AMD-ADT-03): the escrow
+    # walks active -> disputed -> refunded, the money comes home.
+    rows = q("SELECT outcome, session_id FROM book_adult_session"
+             " (%s, now() + interval '6 hours')", (lst_a,), user=adt2,
+             settlement="on")
+    r.check("adt_booked_b", rows[0][0] == "booked", str(rows))
+    ses_b = str(rows[0][1])
+    out = scalar("SELECT decline_adult_session(%s)", (ses_b,),
+                 user=adt2, settlement="on")
+    r.check("adt_decline_provider_only", out == "forbidden", out)
+    out = scalar("SELECT decline_adult_session(%s)", (ses_b,), user=adt1)
+    r.check("adt_decline_no_gate", out == "forbidden", out)
+    out = scalar("SELECT decline_adult_session(%s)", (ses_b,),
+                 user=adt1, settlement="on")
+    r.check("adt_declined_b", out == "declined", out)
+    r.check("adt_b_refund_conservation",
+            scalar("SELECT state FROM adult_sessions"
+                   " WHERE session_id = %s", (ses_b,)) == "declined"
+            and scalar("SELECT e.state FROM escrow_agreements e"
+                       " JOIN adult_sessions s"
+                       "   ON s.escrow_id = e.escrow_id"
+                       " WHERE s.session_id = %s", (ses_b,))
+            == "refunded"
+            and balance(wallets[adt2]) == 2_500_000,
+            str(balance(wallets[adt2])))
+
+    # Disputes stay available with the rail down (AMD-ADT-04); a
+    # moderated refund below the four-eyes floor resolves directly.
+    rows = q("SELECT outcome, session_id FROM book_adult_session"
+             " (%s, now() + interval '8 hours')", (lst_a,), user=adt2,
+             settlement="on")
+    r.check("adt_booked_c", rows[0][0] == "booked", str(rows))
+    ses_c = str(rows[0][1])
+    out = scalar("SELECT dispute_adult_session(%s)", (ses_c,), user=adt3)
+    r.check("adt_dispute_party_only", out == "forbidden", out)
+    out = scalar("SELECT dispute_adult_session(%s)", (ses_c,), user=adt2)
+    r.check("adt_disputed_c_no_gate", out == "disputed", out)
+    out = scalar("SELECT resolve_adult_session(%s, 'refund')", (ses_c,),
+                 user=adt1, settlement="on")
+    r.check("adt_resolve_moderator_only", out == "forbidden", out)
+    out = scalar("SELECT resolve_adult_session(%s, 'refund')", (ses_c,),
+                 user=mod1, moderator="on")
+    r.check("adt_resolve_no_gate", out == "forbidden", out)
+    out = scalar("SELECT resolve_adult_session(%s, 'redo')", (ses_c,),
+                 user=mod1, moderator="on", settlement="on")
+    r.check("adt_resolve_bad_decision", out == "invalid_decision", out)
+    out = scalar("SELECT resolve_adult_session(%s, 'refund')", (ses_c,),
+                 user=mod1, moderator="on", settlement="on")
+    r.check("adt_c_refund_resolved", out == "resolved", out)
+    r.check("adt_c_refund_conservation",
+            scalar("SELECT state FROM adult_sessions"
+                   " WHERE session_id = %s", (ses_c,)) == "cancelled"
+            and scalar("SELECT e.state FROM escrow_agreements e"
+                       " JOIN adult_sessions s"
+                       "   ON s.escrow_id = e.escrow_id"
+                       " WHERE s.session_id = %s", (ses_c,))
+            == "refunded"
+            and balance(wallets[adt2]) == 2_500_000,
+            str(balance(wallets[adt2])))
+
+    # Above the four-eyes floor the release request is recorded, no
+    # value moves, the session stays disputed; the second moderator's
+    # approval resolves the session identically.
+    rows = q("SELECT outcome, provider_id FROM create_adult_provider"
+             " ('entertainment', 1500000, 120::smallint)", (), user=adt6)
+    r.check("adt_provider_b_created", rows[0][0] == "created", str(rows))
+    lst_b = str(rows[0][1])
+    rows = q("SELECT outcome, session_id FROM book_adult_session"
+             " (%s, now() + interval '2 hours')", (lst_b,), user=adt5,
+             settlement="on")
+    r.check("adt_booked_d", rows[0][0] == "booked", str(rows))
+    ses_d = str(rows[0][1])
+    out = scalar("SELECT dispute_adult_session(%s)", (ses_d,), user=adt6)
+    r.check("adt_d_disputed_by_provider", out == "disputed", out)
+    adt6_mid = balance(wallets[adt6])
+    out = scalar("SELECT resolve_adult_session(%s, 'release')", (ses_d,),
+                 user=mod1, moderator="on", settlement="on")
+    r.check("adt_d_four_eyes_gate", out == "approval_required", out)
+    r.check("adt_d_no_value_on_gate",
+            balance(wallets[adt6]) == adt6_mid
+            and scalar("SELECT state FROM adult_sessions"
+                       " WHERE session_id = %s", (ses_d,))
+            == "disputed")
+    appr_adt = scalar("SELECT ap.approval_id"
+                      "  FROM escrow_resolve_approvals ap"
+                      "  JOIN adult_sessions s"
+                      "    ON s.escrow_id = ap.escrow_id"
+                      " WHERE s.session_id = %s"
+                      "   AND ap.state = 'pending'", (ses_d,))
+    r.check("adt_d_approval_recorded", appr_adt is not None)
+    out = scalar("SELECT approve_escrow_resolution(%s)", (appr_adt,),
+                 user=mod2, moderator="on", settlement="on")
+    r.check("adt_d_second_pair_resolves", out == "resolved", out)
+    r.check("adt_d_session_propagated",
+            scalar("SELECT state FROM adult_sessions"
+                   " WHERE session_id = %s", (ses_d,))
+            == "completed"
+            and scalar("SELECT completed_at IS NOT NULL"
+                       " FROM adult_sessions"
+                       " WHERE session_id = %s", (ses_d,)) is True
+            and balance(wallets[adt6]) == adt6_mid + 1_500_000)
+
+    # AMD-ADT-05: the expirer refuses to run with the rail down.
+    try:
+        scalar("SELECT expire_stale_adult_sessions()")
+        r.check("adt_expire_requires_settlement", False, "no exception")
+    except Exception as exc:  # noqa: BLE001 — the expirer MUST raise
+        r.check("adt_expire_requires_settlement",
+                "AMD-ADT-05" in str(exc), str(exc)[:200])
+
+    # The ghost clock: a requested booking whose slot passes with no
+    # confirmation is declined by the clock and the escrow refunds.
+    rows = q("SELECT outcome, session_id FROM book_adult_session"
+             " (%s, now() + interval '10 hours')", (lst_a,), user=adt2,
+             settlement="on")
+    r.check("adt_booked_e", rows[0][0] == "booked", str(rows))
+    ses_e = str(rows[0][1])
+    conn.execute("SET session_replication_role = replica")
+    conn.execute("UPDATE adult_sessions"
+                 "   SET slot_start = now() - interval '1 hour'"
+                 " WHERE session_id = %s", (ses_e,))
+    conn.execute("SET session_replication_role = DEFAULT")
+    n = scalar("SELECT expire_stale_adult_sessions()", (),
+               settlement="on")
+    r.check("adt_ghost_expired", n == 1, str(n))
+    r.check("adt_ghost_refund_walks_legal_path",
+            scalar("SELECT state FROM adult_sessions"
+                   " WHERE session_id = %s", (ses_e,)) == "declined"
+            and scalar("SELECT e.state FROM escrow_agreements e"
+                       " JOIN adult_sessions s"
+                       "   ON s.escrow_id = e.escrow_id"
+                       " WHERE s.session_id = %s", (ses_e,))
+            == "refunded"
+            and balance(wallets[adt2]) == 2_500_000,
+            str(balance(wallets[adt2])))
+
+    # The stalled-session escalation: a confirmed session 72 hours
+    # past its slot escalates to disputed — the escrow escalating with
+    # it — and surfaces in reconciliation; moderation refunds.
+    rows = q("SELECT outcome, session_id FROM book_adult_session"
+             " (%s, now() + interval '12 hours')", (lst_a,), user=adt2,
+             settlement="on")
+    r.check("adt_booked_f", rows[0][0] == "booked", str(rows))
+    ses_f = str(rows[0][1])
+    out = scalar("SELECT confirm_adult_session(%s)", (ses_f,), user=adt1)
+    r.check("adt_confirmed_f", out == "confirmed", out)
+    conn.execute("SET session_replication_role = replica")
+    conn.execute("UPDATE adult_sessions"
+                 "   SET slot_start = now() - interval '73 hours'"
+                 " WHERE session_id = %s", (ses_f,))
+    conn.execute("SET session_replication_role = DEFAULT")
+    n = scalar("SELECT expire_stale_adult_sessions()", (),
+               settlement="on")
+    r.check("adt_stale_session_escalates", n == 1, str(n))
+    r.check("adt_f_disputed_by_clock",
+            scalar("SELECT state FROM adult_sessions"
+                   " WHERE session_id = %s", (ses_f,)) == "disputed"
+            and scalar("SELECT e.state FROM escrow_agreements e"
+                       " JOIN adult_sessions s"
+                       "   ON s.escrow_id = e.escrow_id"
+                       " WHERE s.session_id = %s", (ses_f,))
+            == "disputed")
+    rec_adt = scalar("SELECT wallet_reconciliation()", (),
+                     user=mod1, moderator="on")
+    r.check("adt_recon_open_dispute",
+            rec_adt is not None
+            and rec_adt["openAdultDisputes"] == 1
+            and rec_adt["oldestAdultDisputeSeconds"] >= 0,
+            str(rec_adt)[:200])
+    out = scalar("SELECT resolve_adult_session(%s, 'refund')", (ses_f,),
+                 user=mod1, moderator="on", settlement="on")
+    r.check("adt_f_refunded", out == "resolved", out)
+    r.check("adt_f_refund_conservation",
+            scalar("SELECT state FROM adult_sessions"
+                   " WHERE session_id = %s", (ses_f,)) == "cancelled"
+            and balance(wallets[adt2]) == 2_500_000,
+            str(balance(wallets[adt2])))
+
+    # The guards hold (AMD-ADT-01/02/06); an illegal raw transition is
+    # refused even bypassing every definer.
+    try:
+        q("DELETE FROM adult_log")
+        r.check("adt_log_append_only", False, "no exception")
+    except Exception as exc:  # noqa: BLE001 — the guard MUST raise
+        r.check("adt_log_append_only", "AMD-ADT-06" in str(exc),
+                str(exc)[:200])
+    try:
+        q("UPDATE adult_providers SET rate_minor = 1"
+          " WHERE provider_id = %s", (lst_a,))
+        r.check("adt_provider_terms_immutable", False, "no exception")
+    except Exception as exc:  # noqa: BLE001 — the guard MUST raise
+        r.check("adt_provider_terms_immutable",
+                "AMD-ADT-01" in str(exc), str(exc)[:200])
+    try:
+        q("UPDATE adult_sessions SET agreed_minor = 1"
+          " WHERE session_id = %s", (ses_a,))
+        r.check("adt_session_terms_immutable", False, "no exception")
+    except Exception as exc:  # noqa: BLE001 — the guard MUST raise
+        r.check("adt_session_terms_immutable",
+                "AMD-ADT-02" in str(exc), str(exc)[:200])
+    rows = q("SELECT outcome, session_id FROM book_adult_session"
+             " (%s, now() + interval '14 hours')", (lst_a,), user=adt2,
+             settlement="on")
+    r.check("adt_booked_h", rows[0][0] == "booked", str(rows))
+    ses_h = str(rows[0][1])
+    try:
+        q("UPDATE adult_sessions SET state = 'completed'"
+          " WHERE session_id = %s", (ses_h,))
+        r.check("adt_transition_guard", False, "no exception")
+    except Exception as exc:  # noqa: BLE001 — the guard MUST raise
+        r.check("adt_transition_guard", "AMD-ADT-02" in str(exc),
+                str(exc)[:200])
+    out = scalar("SELECT decline_adult_session(%s)", (ses_h,),
+                 user=adt1, settlement="on")
+    r.check("adt_h_declined", out == "declined", out)
+
+    # Deactivating stops new bookings but never strands a live one
+    # (AMD-ADT-01) — every escrowed booking runs on independent of
+    # the listing.
+    rows = q("SELECT outcome, provider_id FROM create_adult_provider"
+             " ('massage_wellness', 300000, 30::smallint)", (), user=adt7)
+    r.check("adt_provider_c_created", rows[0][0] == "created", str(rows))
+    lst_c = str(rows[0][1])
+    rows = q("SELECT outcome, session_id FROM book_adult_session"
+             " (%s, now() + interval '2 hours')", (lst_c,), user=adt5,
+             settlement="on")
+    r.check("adt_booked_g", rows[0][0] == "booked", str(rows))
+    ses_g = str(rows[0][1])
+    out = scalar("SELECT deactivate_adult_provider(%s)", (lst_c,),
+                 user=adt2)
+    r.check("adt_deactivate_provider_only", out == "forbidden", out)
+    out = scalar("SELECT deactivate_adult_provider(%s)", (lst_c,),
+                 user=adt7)
+    r.check("adt_deactivated_c", out == "deactivated", out)
+    rows = q("SELECT outcome FROM book_adult_session"
+             " (%s, now() + interval '5 hours')", (lst_c,), user=adt3,
+             settlement="on")
+    r.check("adt_book_inactive", rows[0][0] == "provider_inactive",
+            str(rows))
+    out = scalar("SELECT confirm_adult_session(%s)", (ses_g,), user=adt7)
+    r.check("adt_g_confirmed_after_deactivate", out == "confirmed", out)
+    out = scalar("SELECT complete_adult_session(%s)", (ses_g,),
+                 user=adt5, settlement="on")
+    r.check("adt_g_completed_after_deactivate", out == "completed", out)
+    r.check("adt_g_balances",
+            balance(wallets[adt7]) == 300_000
+            and balance(wallets[adt5]) == 200_000,
+            f"{balance(wallets[adt7])}/{balance(wallets[adt5])}")
+
+    # AMD-ADT-06: the adult surface joins the DSAR export — booking
+    # metadata only; by design there is no adult content to export (no
+    # session dict carries anything but the pinned metadata keys).
+    exp_adt = scalar("SELECT dsar_export(%s)", (adt1,), user=adt1)
+    r.check("adt_dsar_provider",
+            exp_adt is not None and "adult" in exp_adt
+            and any(e["role"] == "provider"
+                    and e["category"] == "companionship"
+                    and len(e["sessions"]) == 6
+                    for e in exp_adt["adult"])
+            and all(k in exp_adt for k in (
+                "estates", "savings", "lending", "insurance", "events",
+                "jobs", "utilities", "investments", "education",
+                "health", "whatsapp")),
+            str(exp_adt)[:200])
+    r.check("adt_dsar_no_free_text",
+            exp_adt is not None and all(
+                set(s) <= {"sessionId", "client", "agreedMinor",
+                           "slotStart", "slotMinutes", "state",
+                           "createdAt", "confirmedAt", "declinedAt",
+                           "disputedAt", "completedAt", "cancelledAt"}
+                for e in exp_adt["adult"] for s in e["sessions"])
+            and all(
+                set(e) <= {"providerId", "role", "category", "rateMinor",
+                           "slotMinutes", "currency", "state",
+                           "createdAt", "deactivatedAt", "sessions"}
+                for e in exp_adt["adult"]),
+            str(exp_adt)[:200])
+    exp_adt2 = scalar("SELECT dsar_export(%s)", (adt2,), user=adt2)
+    r.check("adt_dsar_client",
+            exp_adt2 is not None and "adult" in exp_adt2
+            and any(e["role"] == "client"
+                    and any(s["state"] == "completed"
+                            for s in e["sessions"])
+                    for e in exp_adt2["adult"]),
+            str(exp_adt2)[:200])
+    rec_adt2 = scalar("SELECT wallet_reconciliation()", (),
+                      user=mod1, moderator="on")
+    r.check("adt_reconciliation_keys",
+            rec_adt2 is not None
+            and all(k in rec_adt2 for k in (
+                "openAdultDisputes", "oldestAdultDisputeSeconds",
+                "stuckAdultSessions"))
+            and rec_adt2["openAdultDisputes"] == 0
+            and rec_adt2["stuckAdultSessions"] == 0,
+            str(rec_adt2)[:200])
+
+    # AMD-VXT-01: `adult` holds its catalogue row (sort 200) — an 18+,
+    # KYC-gated, DEFAULT-OFF opt-in row, the strictest on the
+    # platform — and narrows like every opt-in row.
+    r.check("adt_vertical_catalogue_row",
+            scalar("SELECT sort_order FROM vertical_catalogue"
+                   " WHERE vertical = 'adult'") == 200
+            and scalar("SELECT requires_kyc FROM vertical_catalogue"
+                       " WHERE vertical = 'adult'") is True
+            and scalar("SELECT requires_adult FROM vertical_catalogue"
+                       " WHERE vertical = 'adult'") is True
+            and scalar("SELECT default_enabled FROM vertical_catalogue"
+                       " WHERE vertical = 'adult'") is False
+            and scalar("SELECT count(*) FROM vertical_catalogue") == 22)
+    out = scalar("SELECT set_user_verticals('{\"adult\": false}'::jsonb,"
+                 " 'settings')", (), user=adt5)
+    r.check("adt_vertical_narrowed", out == "updated", out)
+    r.check("adt_vertical_narrowed_resolves_off",
+            scalar("SELECT vertical_enabled('adult')", (),
+                   user=adt5) is False)
+    out = scalar("SELECT set_user_verticals('{\"adult\": true}'::jsonb,"
+                 " 'settings')", (), user=adt5)
+    r.check("adt_vertical_restored", out == "updated", out)
+    r.check("adt_final_balances",
+            balance(wallets[adt1]) == 500_000
+            and balance(wallets[adt2]) == 2_500_000
+            and balance(wallets[adt3]) == 100_000
+            and balance(wallets[adt5]) == 200_000
+            and balance(wallets[adt6]) == 1_500_000
+            and balance(wallets[adt7]) == 300_000,
+            f"{balance(wallets[adt2])}")
+    r.check("adt_final_zero_pending_holds",
+            scalar("SELECT count(*) FROM wallet_holds"
+                   " WHERE state = 'pending'") == 0)
+
+
     # ------------------------- phase 9: reconciliation + guards + ledger ---
     rec = scalar("SELECT wallet_reconciliation()", (),
                  user=mod1, moderator="on")

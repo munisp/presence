@@ -54,6 +54,7 @@ import { registerUtilitiesRoutes } from "./routes/utilities.js";
 import { registerInvestmentsRoutes } from "./routes/investments.js";
 import { registerEducationRoutes } from "./routes/education.js";
 import { registerHealthRoutes } from "./routes/health.js";
+import { registerAdultRoutes } from "./routes/adult.js";
 import { registerWalletRailRoutes } from "./routes/walletRail.js";
 import { registerRoomRoutes } from "./routes/rooms.js";
 import { registerScanRoutes } from "./routes/scan.js";
@@ -286,6 +287,14 @@ export async function buildApp(ctx: EdgeContext) {
     // free text (AMD-VXT-03); the book definer re-proves KYC and age
     // on BOTH sides.
     registerHealthRoutes(authed, ctx);
+    // AMD-ADT-01..06: adult — book/decline/complete/resolve move value
+    // inside withSettlement; the directory, confirm and dispute move
+    // none; the strictest surface on the platform — no free text
+    // anywhere (a listing is vocabulary, a rate and a duration; a
+    // booking is a timestamp), the directory is RLS-invisible to
+    // non-opted-in members, and the book definer re-proves KYC, age
+    // AND the default-OFF opt-in on BOTH sides.
+    registerAdultRoutes(authed, ctx);
     // AMD-ONB-01..06: stakeholder onboarding — applicant surface on plain
     // RLS, the decision surface under withModerator; no value moves.
     registerOnboardingRoutes(authed, ctx);

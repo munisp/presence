@@ -1913,6 +1913,37 @@ def main() -> int:
         and (ROOT / "tests" / "test_batch81.py").exists(),
     )
 
+    # ---------------------------------------------------- batch 82 --------
+    adt_mig_path = ROOT / "db" / "migrations" / "0052_adult.sql"
+    adt_mig_src = adt_mig_path.read_text() if adt_mig_path.exists() else ""
+    check(
+        "AMD-ADT-01..06 adult: provider directory, session-as-escrow, cadence, clocks",
+        all(anchor in adt_mig_src for anchor in (
+            "CREATE TABLE adult_providers (",
+            "CREATE TABLE adult_sessions (",
+            "CREATE TABLE adult_log (",
+            "CREATE OR REPLACE FUNCTION create_adult_provider(",
+            "CREATE OR REPLACE FUNCTION book_adult_session(",
+            "CREATE OR REPLACE FUNCTION complete_adult_session(",
+            "CREATE OR REPLACE FUNCTION resolve_adult_session(",
+            "CREATE OR REPLACE FUNCTION expire_stale_adult_sessions(",
+            "'openAdultDisputes'",
+        )),
+    )
+    check(
+        "batch-82 migration rides both initdb mounts as 54",
+        "=db/migrations/0052_adult.sql" in k8s_readme_src
+        and "/docker-entrypoint-initdb.d/54_adult.sql:ro"
+        in compose_src,
+    )
+    check(
+        "batch-82 docs + tests: addendum AMD-ADT, OpenAPI adult block, pytest mirror",
+        "AMD-ADT-04" in (ROOT / "docs" / "spec" / "srs-addendum-001.md").read_text()
+        and "/v1/adult/providers:"
+        in (ROOT / "docs" / "api" / "openapi.yaml").read_text()
+        and (ROOT / "tests" / "test_batch82.py").exists(),
+    )
+
     print()
     if failures:
         print(f"{len(failures)} check(s) FAILED")

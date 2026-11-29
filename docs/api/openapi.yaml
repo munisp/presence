@@ -7751,6 +7751,278 @@ paths:
         "404": { description: Unknown appointment. }
         "409": { description: The appointment is not disputed. }
         "503": { description: Wallet rail disabled. }
+  /v1/adult/providers:
+    post:
+      summary: Create an adult listing (AMD-ADT-01)
+      description: >-
+        Adult services: the caller lists as a provider — a governed
+        category (companionship, massage_wellness, entertainment,
+        other), a rate (1..2,000,000 minor units NGN — a session, not
+        a retainer) and a slot length (30..240 minutes). There is NO
+        free text of any kind on this surface — no headline, no
+        description, no notes; a listing is vocabulary, a rate and a
+        duration (AMD-ADT-06). No value moves — the caller must be
+        KYC-verified AND 18+ AND explicitly opted in to the adult
+        vertical (default-OFF); the definer re-proves all three
+        standings at use. One active listing per provider.
+      parameters: [{ $ref: "#/components/parameters/IdempotencyKey" }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [category, rateMinor, slotMinutes]
+              additionalProperties: false
+              properties:
+                category:
+                  type: string
+                  enum: [companionship, massage_wellness, entertainment, other]
+                rateMinor:
+                  type: integer
+                  minimum: 1
+                  maximum: 2000000
+                slotMinutes:
+                  type: integer
+                  minimum: 30
+                  maximum: 240
+      responses:
+        "201": { description: Created; returns the provider id. }
+        "400": { description: Invalid body. }
+        "403": { description: KYC, age or opt-in required. }
+        "409": { description: The caller already holds an active listing. }
+        "422": { description: Invalid category, rate or slot minutes. }
+  /v1/adult/providers/active:
+    get:
+      summary: Browse the directory (AMD-ADT-01/06)
+      description: >-
+        Active provider listings, newest first — the directory
+        surface. RLS makes the directory INVISIBLE to members who have
+        not opted in to the adult vertical: a non-opted-in member sees
+        an empty list, never a refusal.
+      responses:
+        "200": { description: Active providers (opted-in members only). }
+  /v1/adult/providers/mine:
+    get:
+      summary: List my provider listings (AMD-ADT-01)
+      description: >-
+        The listings the caller holds (as provider), newest first.
+        RLS enforces it.
+      responses:
+        "200": { description: The caller's listings. }
+  /v1/adult/providers/{providerId}:
+    get:
+      summary: Read one provider (AMD-ADT-01/06)
+      description: >-
+        Active listings are visible only to opted-in members;
+        everything else is party-or-moderator. Returns the listing,
+        its sessions (party-scoped by RLS) and the append-only log,
+        oldest first. A read outside the listing answers 404 —
+        listing existence is never leaked.
+      parameters:
+        - name: providerId
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        "200": { description: The listing, its sessions and the log. }
+        "404": { description: Unknown provider. }
+  /v1/adult/providers/{providerId}/deactivate:
+    post:
+      summary: Deactivate a listing (AMD-ADT-01)
+      description: >-
+        The provider stops taking new bookings; every live session
+        runs on independent of the listing. No value moves.
+      parameters:
+        - name: providerId
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+        - { $ref: "#/components/parameters/IdempotencyKey" }
+      responses:
+        "200": { description: Deactivated. }
+        "403": { description: Not the provider. }
+        "404": { description: Unknown provider. }
+        "409": { description: The listing is not active. }
+  /v1/adult/providers/{providerId}/sessions:
+    post:
+      summary: Book a session (AMD-ADT-02)
+      description: >-
+        Books a slot with the provider — {slotStart} is the WHOLE
+        request: the booking carries no free text of any kind
+        (AMD-ADT-06). The FULL rate moves into an AMD-INN-03
+        single-milestone escrow inside the booking call (the escrow IS
+        the session). The slot must be one hour to thirty days ahead
+        and must not overlap the provider's live sessions; at most one
+        live booking per client per provider. Settlement-gated; KYC,
+        age AND the explicit opt-in are re-proved on BOTH sides —
+        a provider who has turned the vertical off cannot be booked.
+      parameters:
+        - name: providerId
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+        - { $ref: "#/components/parameters/IdempotencyKey" }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [slotStart]
+              additionalProperties: false
+              properties:
+                slotStart:
+                  type: string
+                  format: date-time
+      responses:
+        "201": { description: Booked; returns the session id. }
+        "400": { description: Invalid body. }
+        "403": { description: KYC, age or opt-in required, or the gate is off. }
+        "404": { description: Unknown provider. }
+        "409": { description: Listing inactive, self-booking, blocked, slot taken or duplicate booking. }
+        "422": { description: Invalid slot or wallet refusal. }
+        "503": { description: Wallet rail disabled. }
+  /v1/adult/sessions/mine:
+    get:
+      summary: List my sessions (AMD-ADT-02/06)
+      description: >-
+        The caller's sessions in either role — client or provider —
+        newest first. RLS enforces it.
+      responses:
+        "200": { description: The caller's sessions. }
+  /v1/adult/sessions/{sessionId}:
+    get:
+      summary: Read one session (AMD-ADT-02/06)
+      description: >-
+        Party-or-moderator only. Returns the session and its
+        append-only log, oldest first. A read outside the session
+        answers 404 — session existence is never leaked.
+      parameters:
+        - name: sessionId
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        "200": { description: The session and its log. }
+        "404": { description: Unknown session. }
+  /v1/adult/sessions/{sessionId}/confirm:
+    post:
+      summary: Confirm a booking (AMD-ADT-03)
+      description: >-
+        The provider accepts a requested booking; confirming stops the
+        ghost clock. No value moves.
+      parameters:
+        - name: sessionId
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+        - { $ref: "#/components/parameters/IdempotencyKey" }
+      responses:
+        "200": { description: Confirmed. }
+        "403": { description: Not the provider. }
+        "404": { description: Unknown session. }
+        "409": { description: The session is not requested. }
+  /v1/adult/sessions/{sessionId}/decline:
+    post:
+      summary: Decline a booking (AMD-ADT-03)
+      description: >-
+        The provider declines a requested booking; the escrow walks
+        active → disputed → refunded inside the call — the money
+        always comes home. Settlement-gated.
+      parameters:
+        - name: sessionId
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+        - { $ref: "#/components/parameters/IdempotencyKey" }
+      responses:
+        "200": { description: Declined and refunded. }
+        "403": { description: Not the provider, or the gate is off. }
+        "404": { description: Unknown session. }
+        "409": { description: The session is not requested. }
+        "503": { description: Wallet rail disabled. }
+  /v1/adult/sessions/{sessionId}/complete:
+    post:
+      summary: Complete a session (AMD-ADT-03)
+      description: >-
+        The client confirms the session happened; the single release
+        completes the escrow and the session together — the provider
+        is paid in full. Settlement-gated.
+      parameters:
+        - name: sessionId
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+        - { $ref: "#/components/parameters/IdempotencyKey" }
+      responses:
+        "200": { description: Completed. }
+        "403": { description: Not the client, or the gate is off. }
+        "404": { description: Unknown session. }
+        "409": { description: The session is not confirmed. }
+        "503": { description: Wallet rail disabled. }
+  /v1/adult/sessions/{sessionId}/dispute:
+    post:
+      summary: Dispute a session (AMD-ADT-04)
+      description: >-
+        Either party disputes a live (requested or confirmed) session;
+        the escrow freezes until moderation resolves. Always
+        available — never settlement-gated.
+      parameters:
+        - name: sessionId
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+        - { $ref: "#/components/parameters/IdempotencyKey" }
+      responses:
+        "200": { description: Disputed. }
+        "403": { description: Not a party. }
+        "404": { description: Unknown session. }
+        "409": { description: The session is not live. }
+  /v1/moderation/adult/disputed:
+    get:
+      summary: The adult dispute queue (AMD-ADT-04/06)
+      description: >-
+        Moderator-only. Disputed sessions, oldest first — the same
+        queue wallet_reconciliation counts.
+      responses:
+        "200": { description: Disputed sessions. }
+        "403": { description: Moderator role required. }
+  /v1/moderation/adult/sessions/{sessionId}/resolve:
+    post:
+      summary: Resolve a session dispute (AMD-ADT-04)
+      description: >-
+        Moderator-only, settlement-gated. "refund" cancels and returns
+        the rate to the client; "release" completes the session to the
+        provider. Above 1,000,000 minor of remaining value the
+        AMD-ESC-01 four-eyes gate records the request and answers
+        202 — a second moderator approves. Audited.
+      parameters:
+        - name: sessionId
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+        - { $ref: "#/components/parameters/IdempotencyKey" }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [decision]
+              additionalProperties: false
+              properties:
+                decision:
+                  type: string
+                  enum: [refund, release]
+      responses:
+        "200": { description: Resolved. }
+        "202": { description: Approval required — a second moderator must approve. }
+        "400": { description: Invalid decision. }
+        "403": { description: Moderator role required. }
+        "404": { description: Unknown session. }
+        "409": { description: The session is not disputed. }
+        "503": { description: Wallet rail disabled. }
   /v1/account/onboarding:
     get:
       summary: Consumer onboarding stepper (AMD-ONB-06)

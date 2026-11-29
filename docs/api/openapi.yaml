@@ -6920,6 +6920,160 @@ paths:
         "404": { description: Unknown engagement. }
         "409": { description: The engagement is not disputed. }
         "503": { description: Wallet rail disabled. }
+  /v1/utilities/billers:
+    get:
+      summary: Browse the biller directory (AMD-BIL-01)
+      description: >-
+        Bills and utilities: the active biller directory — power,
+        water, data and TV — with each biller's account-reference label,
+        its machine-checked format and its amount bounds, category then
+        slug order. RLS limits the read to active billers.
+      responses:
+        "200": { description: The active billers. }
+  /v1/utilities/billers/{slug}:
+    get:
+      summary: Read one biller (AMD-BIL-01)
+      description: >-
+        One biller, with its account-reference label and format so the
+        client can pre-check before the wire. An inactive biller
+        answers 404 — its existence is never leaked.
+      parameters:
+        - name: slug
+          in: path
+          required: true
+          schema: { type: string, pattern: "^[a-z0-9-]{2,40}$" }
+      responses:
+        "200": { description: The biller. }
+        "404": { description: Unknown or inactive biller. }
+  /v1/utilities/payments:
+    post:
+      summary: Pay a bill (AMD-BIL-02)
+      description: >-
+        The caller pays a biller from the wallet: the amount moves
+        into a wallet hold on the PAYER's own wallet in the same call
+        — a bill is never half-paid. The account reference (1..40
+        characters, no free text) is machine-checked against the
+        biller's format; the amount must sit inside the biller's
+        bounds, never above 10,000,000 minor units NGN. The caller
+        must be KYC-verified; bills are all-ages: no adult gate.
+        Settlement-gated.
+      parameters: [{ $ref: "#/components/parameters/IdempotencyKey" }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [billerSlug, accountRef, amountMinor]
+              additionalProperties: false
+              properties:
+                billerSlug:
+                  type: string
+                  pattern: "^[a-z0-9-]{2,40}$"
+                accountRef:
+                  type: string
+                  minLength: 1
+                  maxLength: 40
+                amountMinor:
+                  type: integer
+                  minimum: 1
+                  maximum: 10000000
+      responses:
+        "201": { description: Pending; returns the payment id. }
+        "400": { description: Invalid body. }
+        "403": { description: KYC required. }
+        "404": { description: Unknown biller. }
+        "422": { description: Biller inactive, invalid account reference or amount, wallet unavailable, or insufficient funds. }
+        "503": { description: Wallet rail disabled. }
+  /v1/utilities/payments/mine:
+    get:
+      summary: List my bill payments (AMD-BIL-02)
+      description: >-
+        The caller's own payments with biller, masked-on-screen account
+        reference, amount, state, receipt and stamps, newest first.
+        RLS enforces it.
+      responses:
+        "200": { description: The caller's payments. }
+  /v1/utilities/payments/{paymentId}:
+    get:
+      summary: Read one bill payment (AMD-BIL-02/06)
+      description: >-
+        Payer-or-moderator. Returns the payment and the append-only
+        bill log, oldest first. A read outside the payment answers
+        404 — payment existence is never leaked.
+      parameters:
+        - name: paymentId
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        "200": { description: The payment and its log. }
+        "404": { description: Unknown payment, or the caller may not read it. }
+  /v1/utilities/payments/{paymentId}/cancel:
+    post:
+      summary: Cancel a bill payment (AMD-BIL-04)
+      description: >-
+        Payer-only, pending payments only. The hold voids — nothing
+        ever moved, so cancellation is always a clean full release. A
+        settled payment is no longer the payer's to cancel.
+        Settlement-gated.
+      parameters:
+        - name: paymentId
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+        - { $ref: "#/components/parameters/IdempotencyKey" }
+      responses:
+        "200": { description: Cancelled; the hold voided. }
+        "403": { description: The caller is not the payer. }
+        "404": { description: Unknown payment. }
+        "409": { description: The payment is not pending. }
+        "503": { description: Wallet rail disabled. }
+  /v1/moderation/utilities/pending:
+    get:
+      summary: The bill settlement queue (AMD-BIL-03)
+      description: >-
+        Moderator-only. Every pending payment, oldest first — the
+        queue the settlement sweep drains.
+      responses:
+        "200": { description: The pending payments. }
+        "403": { description: The caller is not a moderator. }
+  /v1/moderation/utilities/settle:
+    post:
+      summary: Run the bill settlement sweep (AMD-BIL-03/06)
+      description: >-
+        Moderator-only. Every pending payment confirms or fails,
+        deterministically, in created-at order: a payment whose biller
+        went inactive or whose account reference fails the settle-time
+        re-check fails with a full refund, as does one that waited 24
+        hours (settlement_timeout); everything else settles member to
+        biller with its receipt — plus a 20-digit prepaid token for
+        power. Settlement-gated.
+      parameters: [{ $ref: "#/components/parameters/IdempotencyKey" }]
+      responses:
+        "200": { description: The sweep ran; returns the number of payments moved. }
+        "403": { description: The caller is not a moderator. }
+        "503": { description: Wallet rail disabled. }
+  /v1/moderation/utilities/payments/{paymentId}/reverse:
+    post:
+      summary: Reverse a settled bill payment (AMD-BIL-05)
+      description: >-
+        Moderator-only, settled payments only. The paired entries move
+        the exact amount back biller wallet to member — a reversal is
+        always resolvable because a settled payment only ever sits over
+        value the biller wallet still holds. Audited. Settlement-gated.
+      parameters:
+        - name: paymentId
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+        - { $ref: "#/components/parameters/IdempotencyKey" }
+      responses:
+        "200": { description: Reversed; the member refunded. }
+        "403": { description: The caller is not a moderator. }
+        "404": { description: Unknown payment. }
+        "409": { description: The payment is not settled. }
+        "503": { description: Wallet rail disabled. }
   /v1/account/onboarding:
     get:
       summary: Consumer onboarding stepper (AMD-ONB-06)

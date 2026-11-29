@@ -1791,6 +1791,36 @@ def main() -> int:
         and (ROOT / "tests" / "test_batch77.py").exists(),
     )
 
+    # ---------------------------------------------------- batch 78 --------
+    bill_mig_path = ROOT / "db" / "migrations" / "0048_utilities.sql"
+    bill_mig_src = bill_mig_path.read_text() if bill_mig_path.exists() else ""
+    check(
+        "AMD-BIL-01..06 utilities: biller directory, hold-at-pay, settlement sweep, reversal",
+        all(anchor in bill_mig_src for anchor in (
+            "CREATE TABLE billers (",
+            "CREATE TABLE bill_payments (",
+            "CREATE TABLE bill_log (",
+            "CREATE OR REPLACE FUNCTION pay_bill(",
+            "CREATE OR REPLACE FUNCTION settle_bill_payments(",
+            "CREATE OR REPLACE FUNCTION cancel_bill_payment(",
+            "CREATE OR REPLACE FUNCTION reverse_bill_payment(",
+            "'pendingBillPayments'",
+        )),
+    )
+    check(
+        "batch-78 migration rides both initdb mounts as 50",
+        "=db/migrations/0048_utilities.sql" in k8s_readme_src
+        and "/docker-entrypoint-initdb.d/50_utilities.sql:ro"
+        in compose_src,
+    )
+    check(
+        "batch-78 docs + tests: addendum AMD-BIL, OpenAPI utilities block, pytest mirror",
+        "AMD-BIL-03" in (ROOT / "docs" / "spec" / "srs-addendum-001.md").read_text()
+        and "/v1/utilities/billers:"
+        in (ROOT / "docs" / "api" / "openapi.yaml").read_text()
+        and (ROOT / "tests" / "test_batch78.py").exists(),
+    )
+
     print()
     if failures:
         print(f"{len(failures)} check(s) FAILED")

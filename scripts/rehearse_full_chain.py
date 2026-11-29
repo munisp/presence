@@ -3962,6 +3962,337 @@ def main() -> int:
             scalar("SELECT count(*) FROM wallet_holds"
                    " WHERE state = 'pending'") == 0)
 
+
+    # ------------------------- phase 8p: bills and utilities --------------
+    # AMD-BIL-01..06: member -> biller payment over a wallet hold — the
+    # platform-managed biller directory with its own settlement wallets
+    # (kind 'biller', owner NULL), the hold-at-pay purchase with the
+    # machine-checked account reference, the deterministic settlement
+    # sweep with its three failure modes and full refunds, the payer
+    # cancellation, the moderated reversal, and the 24-hour
+    # settlement-timeout clock.
+    bill1, bill2, bill3 = mkuser(), mkuser(), mkuser()
+    bill4 = mkuser()  # never gets a wallet
+    for u in (bill1, bill2, bill3):
+        wallets[u] = wallet_of(u)
+    wallets[under] = wallet_of(under)
+    FUNDED[bill1] = 500_000
+    FUNDED[bill3] = 100_000
+    FUNDED[under] = 30_000
+    fund(wallets[bill1], FUNDED[bill1], "rehearsal-fund-bill1-01")
+    fund(wallets[bill3], FUNDED[bill3], "rehearsal-fund-bill3-01")
+    fund(wallets[under], FUNDED[under], "rehearsal-fund-under-01")
+
+    # The seeded directory and its settlement accounts (AMD-BIL-01).
+    r.check("bill_directory_seeded",
+            scalar("SELECT count(*) FROM billers") == 6)
+    r.check("bill_wallets_seeded",
+            scalar("SELECT count(*) FROM wallets"
+                   " WHERE kind = 'biller'") == 6)
+
+    # Refusals the pay definer owns: no caller, no gate, KYC (never
+    # adult — bills are all-ages), the directory, the format and the
+    # bounds.
+    rows = q("SELECT outcome FROM pay_bill('eko-power', '12345678901',"
+             " 250000)")
+    r.check("bill_pay_no_user", rows[0][0] == "forbidden", str(rows))
+    rows = q("SELECT outcome FROM pay_bill('eko-power', '12345678901',"
+             " 250000)", (), user=bill1)
+    r.check("bill_pay_no_gate", rows[0][0] == "forbidden", str(rows))
+    rows = q("SELECT outcome FROM pay_bill('eko-power', '12345678901',"
+             " 250000)", (), user=nk, settlement="on")
+    r.check("bill_pay_kyc", rows[0][0] == "kyc_required", str(rows))
+    rows = q("SELECT outcome FROM pay_bill('no-such-biller', '123',"
+             " 5000)", (), user=bill1, settlement="on")
+    r.check("bill_pay_unknown_biller",
+            rows[0][0] == "unknown_biller", str(rows))
+    rows = q("SELECT outcome FROM pay_bill('eko-power', '123',"
+             " 250000)", (), user=bill1, settlement="on")
+    r.check("bill_pay_bad_ref",
+            rows[0][0] == "invalid_account_ref", str(rows))
+    rows = q("SELECT outcome FROM pay_bill('eko-power', '12345678901',"
+             " 40000)", (), user=bill1, settlement="on")
+    r.check("bill_pay_below_min",
+            rows[0][0] == "invalid_amount", str(rows))
+    rows = q("SELECT outcome FROM pay_bill('lagos-water', '12345678',"
+             " 5000001)", (), user=bill1, settlement="on")
+    r.check("bill_pay_above_max",
+            rows[0][0] == "invalid_amount", str(rows))
+    rows = q("SELECT outcome FROM pay_bill('eko-power', '12345678901',"
+             " 250000)", (), user=bill4, settlement="on")
+    r.check("bill_pay_wallet_unavailable",
+            rows[0][0] == "wallet_unavailable", str(rows))
+    rows = q("SELECT outcome FROM pay_bill('eko-power', '12345678901',"
+             " 250000)", (), user=bill2, settlement="on")
+    r.check("bill_pay_insufficient",
+            rows[0][0] == "insufficient_funds", str(rows))
+    # Bills are all-ages: a KYC-verified minor pays fine — the
+    # catalogue carries no adult gate for this vertical.
+    rows = q("SELECT outcome, payment_id FROM pay_bill"
+             " ('nairatel-data', '08031234567', 5000)",
+             (), user=under, settlement="on")
+    r.check("bill_pay_underage_ok", rows[0][0] == "pending", str(rows))
+    under_pay = str(rows[0][1])
+    rows = q("SELECT cancel_bill_payment(%s)", (under_pay,),
+             user=under, settlement="on")
+    r.check("bill_under_cancelled", rows[0][0] == "cancelled", str(rows))
+
+    # Flow A: pay -> settle -> reverse. The hold parks on the PAYER's
+    # wallet at pay time; the sweep settles with a receipt and a power
+    # token; moderation reverses the exact amount back.
+    rows = q("SELECT outcome, payment_id FROM pay_bill"
+             " ('eko-power', '12345678901', 250000)",
+             (), user=bill1, settlement="on")
+    r.check("bill_created_a", rows[0][0] == "pending", str(rows))
+    pay_a = str(rows[0][1])
+    r.check("bill_hold_pending",
+            scalar("SELECT h.state FROM wallet_holds h"
+                   " JOIN bill_payments bp ON bp.hold_id = h.hold_id"
+                   " WHERE bp.payment_id = %s", (pay_a,)) == "pending")
+    r.check("bill_balance_parked",
+            balance(wallets[bill1]) == 500_000,
+            str(balance(wallets[bill1])))
+    r.check("bill_log_created",
+            scalar("SELECT count(*) FROM bill_log"
+                   " WHERE payment_id = %s AND to_state = 'pending'",
+                   (pay_a,)) == 1)
+    try:
+        q("SELECT settle_bill_payments()")
+        r.check("bill_settle_raise", False, "no exception")
+    except Exception as exc:  # noqa: BLE001 — the definer MUST raise
+        r.check("bill_settle_raise", "AMD-BIL-03" in str(exc),
+                str(exc)[:200])
+    r.check("bill_settle_moved",
+            scalar("SELECT settle_bill_payments()", (),
+                   settlement="on") == 1)
+    row_a = q("SELECT state, receipt_ref, receipt_token"
+              " FROM bill_payments WHERE payment_id = %s", (pay_a,))[0]
+    r.check("bill_a_settled", row_a[0] == "settled", str(row_a))
+    r.check("bill_a_receipt",
+            row_a[1] is not None and re.fullmatch(r"BIL-[0-9A-F]{12}",
+                                                  row_a[1]) is not None,
+            str(row_a[1]))
+    r.check("bill_a_token",
+            row_a[2] is not None
+            and re.fullmatch(r"[0-9]{4}( [0-9]{4}){4}",
+                             row_a[2]) is not None,
+            str(row_a[2]))
+    r.check("bill_a_balances",
+            balance(wallets[bill1]) == 250_000
+            and balance("00000000-0000-0000-0000-00000000b101")
+                == 250_000,
+            f"{balance(wallets[bill1])}")
+    r.check("bill_settle_idempotent",
+            scalar("SELECT settle_bill_payments()", (),
+                   settlement="on") == 0)
+    rows = q("SELECT reverse_bill_payment(%s)", (pay_a,),
+             user=bill1, settlement="on")
+    r.check("bill_reverse_not_mod", rows[0][0] == "forbidden", str(rows))
+    rows = q("SELECT reverse_bill_payment(%s)", (pay_a,), user=mod1,
+             moderator="on")
+    r.check("bill_reverse_no_gate", rows[0][0] == "forbidden", str(rows))
+    rows = q("SELECT reverse_bill_payment(%s)", (pay_a,), user=mod1,
+             moderator="on", settlement="on")
+    r.check("bill_reversed", rows[0][0] == "reversed", str(rows))
+    r.check("bill_a_balances_back",
+            balance(wallets[bill1]) == 500_000
+            and balance("00000000-0000-0000-0000-00000000b101") == 0,
+            str(balance(wallets[bill1])))
+    rows = q("SELECT reverse_bill_payment(%s)", (pay_a,), user=mod1,
+             moderator="on", settlement="on")
+    r.check("bill_reverse_twice", rows[0][0] == "illegal_state", str(rows))
+    # pending, settled, reversed.
+    r.check("bill_a_log",
+            scalar("SELECT count(*) FROM bill_log"
+                   " WHERE payment_id = %s", (pay_a,)) == 3)
+
+    # Flow B: a cancellation voids the hold — nothing ever moved.
+    rows = q("SELECT outcome, payment_id FROM pay_bill"
+             " ('nairatel-data', '08031234567', 50000)",
+             (), user=bill1, settlement="on")
+    r.check("bill_created_b", rows[0][0] == "pending", str(rows))
+    pay_b = str(rows[0][1])
+    rows = q("SELECT cancel_bill_payment(%s)", (pay_b,),
+             user=bill3, settlement="on")
+    r.check("bill_cancel_not_payer", rows[0][0] == "forbidden", str(rows))
+    rows = q("SELECT cancel_bill_payment(%s)", (pay_b,), user=bill1)
+    r.check("bill_cancel_no_gate", rows[0][0] == "forbidden", str(rows))
+    rows = q("SELECT cancel_bill_payment(%s)", (pay_b,),
+             user=bill1, settlement="on")
+    r.check("bill_cancelled_b", rows[0][0] == "cancelled", str(rows))
+    r.check("bill_b_refunded",
+            balance(wallets[bill1]) == 500_000
+            and scalar("SELECT h.state FROM wallet_holds h"
+                       " JOIN bill_payments bp ON bp.hold_id = h.hold_id"
+                       " WHERE bp.payment_id = %s", (pay_b,)) == "voided")
+    rows = q("SELECT cancel_bill_payment(%s)", (pay_b,),
+             user=bill1, settlement="on")
+    r.check("bill_cancel_twice", rows[0][0] == "illegal_state", str(rows))
+
+    # Flow C: the settle-time re-check — the account reference passes at
+    # pay time but the biller rejects it at confirmation: a full refund.
+    rows = q("SELECT outcome, payment_id FROM pay_bill"
+             " ('lagos-water', '12345678', 100000)",
+             (), user=bill3, settlement="on")
+    r.check("bill_created_c", rows[0][0] == "pending", str(rows))
+    pay_c = str(rows[0][1])
+    conn.execute("SET session_replication_role = replica")
+    conn.execute("UPDATE bill_payments SET account_ref = 'not-an-account'"
+                 " WHERE payment_id = %s", (pay_c,))
+    conn.execute("SET session_replication_role = DEFAULT")
+    r.check("bill_sweep_c",
+            scalar("SELECT settle_bill_payments()", (),
+                   settlement="on") == 1)
+    r.check("bill_c_failed",
+            scalar("SELECT state || '/' || failure_reason"
+                   " FROM bill_payments WHERE payment_id = %s",
+                   (pay_c,)) == "failed/account_ref_rejected")
+    r.check("bill_c_refunded", balance(wallets[bill3]) == 100_000,
+            str(balance(wallets[bill3])))
+
+    # Flow D: the biller goes dark between pay and settle — a full
+    # refund, and the pay definer refuses the inactive biller too.
+    rows = q("SELECT outcome, payment_id FROM pay_bill"
+             " ('cellicom-data', '08031234567', 20000)",
+             (), user=bill3, settlement="on")
+    r.check("bill_created_d", rows[0][0] == "pending", str(rows))
+    pay_d = str(rows[0][1])
+    q("UPDATE billers SET active = false WHERE slug = 'cellicom-data'")
+    rows = q("SELECT outcome FROM pay_bill"
+             " ('cellicom-data', '08031234567', 20000)",
+             (), user=bill3, settlement="on")
+    r.check("bill_pay_inactive",
+            rows[0][0] == "biller_inactive", str(rows))
+    r.check("bill_sweep_d",
+            scalar("SELECT settle_bill_payments()", (),
+                   settlement="on") == 1)
+    r.check("bill_d_failed",
+            scalar("SELECT state || '/' || failure_reason"
+                   " FROM bill_payments WHERE payment_id = %s",
+                   (pay_d,)) == "failed/biller_inactive")
+    r.check("bill_d_refunded", balance(wallets[bill3]) == 100_000,
+            str(balance(wallets[bill3])))
+
+    # Flow E: the 24-hour settlement timeout — a payment the sweep
+    # cannot confirm inside a day fails with a full refund.
+    rows = q("SELECT outcome, payment_id FROM pay_bill"
+             " ('starview-tv', '1234567890', 200000)",
+             (), user=bill1, settlement="on")
+    r.check("bill_created_e", rows[0][0] == "pending", str(rows))
+    pay_e = str(rows[0][1])
+    conn.execute("SET session_replication_role = replica")
+    conn.execute("UPDATE bill_payments"
+                 " SET created_at = now() - interval '25 hours'"
+                 " WHERE payment_id = %s", (pay_e,))
+    conn.execute("SET session_replication_role = DEFAULT")
+    rec_bill = scalar("SELECT wallet_reconciliation()", (),
+                      user=mod1, moderator="on")
+    r.check("bill_recon_stuck",
+            rec_bill is not None
+            and rec_bill["stuckBillPayments"] == 1
+            and rec_bill["pendingBillPayments"] == 1,
+            str(rec_bill)[:200])
+    r.check("bill_sweep_e",
+            scalar("SELECT settle_bill_payments()", (),
+                   settlement="on") == 1)
+    r.check("bill_e_failed",
+            scalar("SELECT state || '/' || failure_reason"
+                   " FROM bill_payments WHERE payment_id = %s",
+                   (pay_e,)) == "failed/settlement_timeout")
+    r.check("bill_e_refunded", balance(wallets[bill1]) == 500_000,
+            str(balance(wallets[bill1])))
+
+    # Flow F: a settled payment stays parked on the biller's settlement
+    # wallet — the conservation check counts it like any other wallet.
+    rows = q("SELECT outcome, payment_id FROM pay_bill"
+             " ('ibadan-power', '12345678901', 100000)",
+             (), user=bill1, settlement="on")
+    r.check("bill_created_f", rows[0][0] == "pending", str(rows))
+    pay_f = str(rows[0][1])
+    r.check("bill_sweep_f",
+            scalar("SELECT settle_bill_payments()", (),
+                   settlement="on") == 1)
+    r.check("bill_f_settled",
+            scalar("SELECT state FROM bill_payments"
+                   " WHERE payment_id = %s", (pay_f,)) == "settled")
+    r.check("bill_f_parked",
+            balance(wallets[bill1]) == 400_000
+            and balance("00000000-0000-0000-0000-00000000b102")
+                == 100_000,
+            f"{balance(wallets[bill1])}")
+
+    # AMD-BIL-01/02/06: append-only log and directory, immutable terms,
+    # the transition table, the DSAR surface, reconciliation and the
+    # default-on vertical.
+    try:
+        q("DELETE FROM bill_log WHERE payment_id = %s", (pay_a,))
+        r.check("bill_log_guard", False, "no exception")
+    except Exception as exc:  # noqa: BLE001 — the guard MUST raise
+        r.check("bill_log_guard", "AMD-BIL-06" in str(exc),
+                str(exc)[:200])
+    try:
+        q("UPDATE bill_payments SET account_ref = 'x'"
+          " WHERE payment_id = %s", (pay_a,))
+        r.check("bill_terms_immutable", False, "no exception")
+    except Exception as exc:  # noqa: BLE001 — the guard MUST raise
+        r.check("bill_terms_immutable", "AMD-BIL-02" in str(exc),
+                str(exc)[:200])
+    rows = q("SELECT outcome, payment_id FROM pay_bill"
+             " ('eko-power', '12345678901', 50000)",
+             (), user=bill1, settlement="on")
+    r.check("bill_created_g", rows[0][0] == "pending", str(rows))
+    pay_g = str(rows[0][1])
+    try:
+        q("UPDATE bill_payments SET state = 'reversed'"
+          " WHERE payment_id = %s", (pay_g,))
+        r.check("bill_transition_guard", False, "no exception")
+    except Exception as exc:  # noqa: BLE001 — the guard MUST raise
+        r.check("bill_transition_guard", "AMD-BIL-02" in str(exc),
+                str(exc)[:200])
+    rows = q("SELECT cancel_bill_payment(%s)", (pay_g,),
+             user=bill1, settlement="on")
+    r.check("bill_cancelled_g", rows[0][0] == "cancelled", str(rows))
+    try:
+        q("DELETE FROM billers WHERE slug = 'eko-power'")
+        r.check("biller_append_only", False, "no exception")
+    except Exception as exc:  # noqa: BLE001 — the guard MUST raise
+        r.check("biller_append_only", "AMD-BIL-01" in str(exc),
+                str(exc)[:200])
+    try:
+        q("UPDATE billers SET slug = 'x' WHERE slug = 'eko-power'")
+        r.check("biller_terms_immutable", False, "no exception")
+    except Exception as exc:  # noqa: BLE001 — the guard MUST raise
+        r.check("biller_terms_immutable", "AMD-BIL-01" in str(exc),
+                str(exc)[:200])
+    exp_bill = scalar("SELECT dsar_export(%s)", (bill1,), user=bill1)
+    r.check("bill_dsar_export",
+            exp_bill is not None and "utilities" in exp_bill
+            and any(pay["billerSlug"] == "eko-power"
+                    and pay["accountRef"] == "12345678901"
+                    and pay["state"] == "reversed"
+                    and pay["receiptRef"] is not None
+                    for pay in exp_bill["utilities"])
+            and all(k in exp_bill for k in (
+                "estates", "savings", "lending", "insurance", "events",
+                "jobs", "whatsapp")),
+            str(exp_bill)[:200])
+    rec_bill2 = scalar("SELECT wallet_reconciliation()", (),
+                       user=mod1, moderator="on")
+    r.check("bill_reconciliation_keys",
+            rec_bill2 is not None
+            and all(k in rec_bill2 for k in (
+                "pendingBillPayments", "oldestPendingBillSeconds",
+                "stuckBillPayments"))
+            and rec_bill2["pendingBillPayments"] == 0
+            and rec_bill2["stuckBillPayments"] == 0,
+            str(rec_bill2)[:200])
+    r.check("bill_vertical_default_on",
+            scalar("SELECT vertical_enabled('utilities')", (),
+                   user=bill3) is True)
+    r.check("bill_final_zero_pending_holds",
+            scalar("SELECT count(*) FROM wallet_holds"
+                   " WHERE state = 'pending'") == 0)
+
     # ------------------------- phase 9: reconciliation + guards + ledger ---
     rec = scalar("SELECT wallet_reconciliation()", (),
                  user=mod1, moderator="on")

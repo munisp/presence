@@ -6698,6 +6698,228 @@ paths:
         "404": { description: Unknown ticket. }
         "409": { description: The ticket is not disputed. }
         "503": { description: Wallet rail disabled. }
+  /v1/jobs:
+    post:
+      summary: Post a gig (AMD-JOB-01)
+      description: >-
+        Gig and shift work: the caller posts a job — a title
+        (1..120 characters, the only free text on a job), a category
+        (delivery, errand, tutoring, repairs, cleaning, other), fixed
+        pay (1..5,000,000 minor units NGN) and a needed-by (never in
+        the past, at most 90 days out). No value moves and the route
+        is deliberately not settlement-gated — the caller must be
+        KYC-verified; the definer re-proves the standing at use. Jobs
+        are all-ages: no adult gate.
+      parameters: [{ $ref: "#/components/parameters/IdempotencyKey" }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [title, category, payMinor, neededBy]
+              additionalProperties: false
+              properties:
+                title:
+                  type: string
+                  minLength: 1
+                  maxLength: 120
+                category:
+                  type: string
+                  enum: [delivery, errand, tutoring, repairs, cleaning, other]
+                payMinor:
+                  type: integer
+                  minimum: 1
+                  maximum: 5000000
+                neededBy:
+                  type: string
+                  format: date-time
+      responses:
+        "201": { description: Created; returns the job id. }
+        "400": { description: Invalid body. }
+        "403": { description: KYC required. }
+        "422": { description: Invalid title, category, pay or needed-by. }
+  /v1/jobs/open:
+    get:
+      summary: Browse open jobs (AMD-JOB-01)
+      description: >-
+        Open listings, soonest needed-by first — the job-board
+        surface. RLS limits the read to listings in the open state.
+      responses:
+        "200": { description: Open jobs. }
+  /v1/jobs/mine:
+    get:
+      summary: List my jobs (AMD-JOB-01)
+      description: >-
+        The jobs the caller posted, newest first. RLS enforces it.
+      responses:
+        "200": { description: The caller's jobs. }
+  /v1/jobs/{jobId}:
+    get:
+      summary: Read one job (AMD-JOB-01/06)
+      description: >-
+        Open listings are previewable; everything else is
+        party-or-moderator. Returns the listing, its engagements and
+        the append-only job log, oldest first. A read outside the job
+        answers 404 — listing existence is never leaked.
+      parameters:
+        - name: jobId
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        "200": { description: The job, engagements and log. }
+        "404": { description: Unknown job, or the caller may not read it. }
+  /v1/jobs/{jobId}/cancel:
+    post:
+      summary: Cancel a job (AMD-JOB-04)
+      description: >-
+        Poster-only, open jobs only. Every live engagement — engaged
+        and disputed alike — refunds in one atomic statement; an open
+        job with no engagement cancels with nothing moving. A
+        cancelled job never leaves value stranded. Settlement-gated.
+      parameters:
+        - name: jobId
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+        - { $ref: "#/components/parameters/IdempotencyKey" }
+      responses:
+        "200": { description: Cancelled; all live engagements refunded. }
+        "403": { description: The caller is not the poster. }
+        "404": { description: Unknown job. }
+        "409": { description: The job is not open. }
+        "503": { description: Wallet rail disabled. }
+  /v1/jobs/{jobId}/accept:
+    post:
+      summary: Accept a job (AMD-JOB-02)
+      description: >-
+        The caller accepts the job as its worker: the pay moves into a
+        wallet hold on the POSTER's wallet as the engagement escrow,
+        placed in the same call — a job is never half-accepted. A job
+        past its needed-by refuses; at most one live engagement per
+        job (first-come acceptance, single-worker v1); a member never
+        accepts their own job; a block in either direction refuses.
+        The caller must be KYC-verified. Settlement-gated.
+      parameters:
+        - name: jobId
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+        - { $ref: "#/components/parameters/IdempotencyKey" }
+      responses:
+        "201": { description: Accepted; returns the engagement id. }
+        "403": { description: KYC required. }
+        "404": { description: Unknown job. }
+        "409": { description: Not open, needed-by passed, self-accept, blocked, or the job is already taken. }
+        "422": { description: Poster wallet unavailable or insufficient funds. }
+        "503": { description: Wallet rail disabled. }
+  /v1/jobs/engagements/mine:
+    get:
+      summary: List my engagements (AMD-JOB-02)
+      description: >-
+        The engagements the caller works (as worker), newest first.
+        RLS enforces it.
+      responses:
+        "200": { description: The caller's engagements. }
+  /v1/jobs/engagements/{engagementId}/mark-done:
+    post:
+      summary: Stamp a job done (AMD-JOB-03)
+      description: >-
+        Worker-only over an engaged engagement: stamps the work done —
+        once, and only while engaged. Always available, deliberately
+        NOT settlement-gated; the stamp never moves value and never
+        blocks a refund.
+      parameters:
+        - name: engagementId
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+        - { $ref: "#/components/parameters/IdempotencyKey" }
+      responses:
+        "200": { description: Marked done. }
+        "403": { description: The caller is not the worker. }
+        "404": { description: Unknown engagement. }
+        "409": { description: Not engaged, or already marked done. }
+  /v1/jobs/engagements/{engagementId}/dispute:
+    post:
+      summary: Dispute an engagement (AMD-JOB-05)
+      description: >-
+        EITHER party — the worker or the poster — escalates a live
+        engagement: always available, deliberately NOT
+        settlement-gated. The escrow stays parked; moderation
+        resolves.
+      parameters:
+        - name: engagementId
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+        - { $ref: "#/components/parameters/IdempotencyKey" }
+      responses:
+        "200": { description: Disputed. }
+        "403": { description: The caller is neither worker nor poster. }
+        "404": { description: Unknown engagement. }
+        "409": { description: The engagement is not live. }
+  /v1/jobs/{jobId}/complete:
+    post:
+      summary: Complete a job (AMD-JOB-04)
+      description: >-
+        Poster-only: every ENGAGED engagement pays out to its worker
+        in one atomic statement, refusing while any engaged engagement
+        lacks its done stamp — nobody pays for unconfirmed work;
+        disputed engagements stay put for moderation. Settlement-gated.
+      parameters:
+        - name: jobId
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+        - { $ref: "#/components/parameters/IdempotencyKey" }
+      responses:
+        "200": { description: Completed; engaged engagements paid out. }
+        "403": { description: The caller is not the poster. }
+        "404": { description: Unknown job. }
+        "409": { description: Not open, or an engaged engagement is not marked done. }
+        "503": { description: Wallet rail disabled. }
+  /v1/moderation/jobs/disputed:
+    get:
+      summary: Jobs dispute queue (AMD-JOB-05)
+      description: >-
+        Moderator-only. Disputed engagements with their jobs, oldest
+        first — the same queue wallet_reconciliation counts.
+      responses:
+        "200": { description: Disputed engagements. }
+        "403": { description: Moderator role required. }
+  /v1/moderation/jobs/engagements/{engagementId}/resolve:
+    post:
+      summary: Resolve a job dispute (AMD-JOB-05)
+      description: >-
+        Moderator-only, settlement-gated. "refund" voids the escrow
+        back to the poster; "release" pays it to the worker. Audited.
+      parameters:
+        - name: engagementId
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+        - { $ref: "#/components/parameters/IdempotencyKey" }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [decision]
+              additionalProperties: false
+              properties:
+                decision:
+                  type: string
+                  enum: [refund, release]
+      responses:
+        "200": { description: Resolved. }
+        "400": { description: Invalid decision. }
+        "403": { description: Moderator role required. }
+        "404": { description: Unknown engagement. }
+        "409": { description: The engagement is not disputed. }
+        "503": { description: Wallet rail disabled. }
   /v1/account/onboarding:
     get:
       summary: Consumer onboarding stepper (AMD-ONB-06)

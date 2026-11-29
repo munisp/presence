@@ -49,6 +49,7 @@ import { registerEstateRoutes } from "./routes/estates.js";
 import { registerLendingRoutes } from "./routes/lending.js";
 import { registerInsuranceRoutes } from "./routes/insurance.js";
 import { registerEventsRoutes } from "./routes/events.js";
+import { registerJobsRoutes } from "./routes/jobs.js";
 import { registerWalletRailRoutes } from "./routes/walletRail.js";
 import { registerRoomRoutes } from "./routes/rooms.js";
 import { registerScanRoutes } from "./routes/scan.js";
@@ -258,6 +259,10 @@ export async function buildApp(ctx: EdgeContext) {
     // resolve move value inside withSettlement; listing, check-in and
     // dispute move none.
     registerEventsRoutes(authed, ctx);
+    // AMD-JOB-01..06: gig work — cancel/accept/complete/resolve move
+    // value inside withSettlement; posting, mark-done and dispute move
+    // none.
+    registerJobsRoutes(authed, ctx);
     // AMD-ONB-01..06: stakeholder onboarding — applicant surface on plain
     // RLS, the decision surface under withModerator; no value moves.
     registerOnboardingRoutes(authed, ctx);

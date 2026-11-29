@@ -1761,6 +1761,36 @@ def main() -> int:
         and (ROOT / "tests" / "test_batch76.py").exists(),
     )
 
+    # ---------------------------------------------------- batch 77 --------
+    job_mig_path = ROOT / "db" / "migrations" / "0047_jobs.sql"
+    job_mig_src = job_mig_path.read_text() if job_mig_path.exists() else ""
+    check(
+        "AMD-JOB-01..06 gig work: listings, poster-side escrow, done stamp, clocks",
+        all(anchor in job_mig_src for anchor in (
+            "CREATE TABLE job_listings (",
+            "CREATE TABLE job_engagements (",
+            "CREATE TABLE job_log (",
+            "CREATE OR REPLACE FUNCTION accept_job(",
+            "CREATE OR REPLACE FUNCTION mark_job_done(",
+            "CREATE OR REPLACE FUNCTION complete_job(",
+            "CREATE OR REPLACE FUNCTION resolve_job(",
+            "'openJobDisputes'",
+        )),
+    )
+    check(
+        "batch-77 migration rides both initdb mounts as 49",
+        "=db/migrations/0047_jobs.sql" in k8s_readme_src
+        and "/docker-entrypoint-initdb.d/49_jobs.sql:ro"
+        in compose_src,
+    )
+    check(
+        "batch-77 docs + tests: addendum AMD-JOB, OpenAPI jobs block, pytest mirror",
+        "AMD-JOB-04" in (ROOT / "docs" / "spec" / "srs-addendum-001.md").read_text()
+        and "/v1/jobs:"
+        in (ROOT / "docs" / "api" / "openapi.yaml").read_text()
+        and (ROOT / "tests" / "test_batch77.py").exists(),
+    )
+
     print()
     if failures:
         print(f"{len(failures)} check(s) FAILED")

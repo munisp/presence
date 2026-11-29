@@ -3609,6 +3609,359 @@ def main() -> int:
             scalar("SELECT count(*) FROM wallet_holds"
                    " WHERE state = 'pending'") == 0)
 
+    # ------------------------- phase 8o: gig and shift work -----------------
+    # AMD-JOB-01..06: poster-side escrow over wallet holds — ungated
+    # posting, atomic acceptance placing the hold on the POSTER's
+    # wallet with taken/self/blocked refusals and at most one live
+    # engagement per job, the ungated one-time done stamp, atomic
+    # completion paying the engaged engagements (disputed stay put),
+    # atomic cancellation refunding engaged and disputed alike, the
+    # either-party ungated dispute, moderated refund/release
+    # resolution, and the 30-day auto-cancel clock.
+    job1, job2, job3, job4 = mkuser(), mkuser(), mkuser(), mkuser()
+    job5 = mkuser()
+    for u in (job1, job2, job3, job4, job5):
+        wallets[u] = wallet_of(u)
+    FUNDED[job1] = 200_000
+    FUNDED[job5] = 50_000
+    fund(wallets[job1], FUNDED[job1], "rehearsal-fund-job1-01")
+    fund(wallets[job5], FUNDED[job5], "rehearsal-fund-job5-01")
+
+    # Refusals the create definer owns: no caller, KYC (never adult —
+    # jobs are all-ages), and the AMD-JOB-01 bounds. Posting moves no
+    # value, so create works without the settlement gate.
+    rows = q("SELECT outcome FROM create_job"
+             " ('Market Run', 'errand', 25000,"
+             "  now() + interval '2 days')")
+    r.check("job_create_no_user", rows[0][0] == "forbidden", str(rows))
+    rows = q("SELECT outcome FROM create_job"
+             " ('Market Run', 'errand', 25000,"
+             "  now() + interval '2 days')", (), user=nk)
+    r.check("job_create_kyc", rows[0][0] == "kyc_required", str(rows))
+    for bad in ("", "x" * 121):
+        rows = q("SELECT outcome FROM create_job"
+                 " (%s, 'errand', 25000, now() + interval '2 days')",
+                 (bad,), user=job1)
+        r.check(f"job_create_bad_title_{len(bad)}",
+                rows[0][0] == "invalid_title", str(rows))
+    rows = q("SELECT outcome FROM create_job"
+             " ('Market Run', 'gambling', 25000,"
+             "  now() + interval '2 days')", (), user=job1)
+    r.check("job_create_bad_category",
+            rows[0][0] == "invalid_category", str(rows))
+    for bad in (0, 5_000_001):
+        rows = q("SELECT outcome FROM create_job"
+                 " ('Market Run', 'errand', %s,"
+                 "  now() + interval '2 days')", (bad,), user=job1)
+        r.check(f"job_create_bad_pay_{bad}",
+                rows[0][0] == "invalid_pay", str(rows))
+    rows = q("SELECT outcome FROM create_job"
+             " ('Market Run', 'errand', 25000, now() - interval '1 day')",
+             (), user=job1)
+    r.check("job_create_past_needed_by",
+            rows[0][0] == "invalid_needed_by", str(rows))
+    rows = q("SELECT outcome FROM create_job"
+             " ('Market Run', 'errand', 25000,"
+             "  now() + interval '91 days')", (), user=job1)
+    r.check("job_create_far_needed_by",
+            rows[0][0] == "invalid_needed_by", str(rows))
+    # Jobs are all-ages: a KYC-verified minor posts fine — the
+    # catalogue carries no adult gate for this vertical.
+    rows = q("SELECT outcome FROM create_job"
+             " ('Homework Help', 'tutoring', 1000,"
+             "  now() + interval '10 days')", (), user=under)
+    r.check("job_create_underage_ok", rows[0][0] == "created", str(rows))
+
+    # Flow A: accept -> mark done -> complete. The hold parks on the
+    # POSTER's wallet at acceptance; completion pays the worker.
+    rows = q("SELECT outcome, job_id FROM create_job"
+             " ('Market Run', 'errand', 25000,"
+             "  now() + interval '2 days')", (), user=job1)
+    r.check("job_created_a", rows[0][0] == "created", str(rows))
+    job_a = str(rows[0][1])
+    r.check("job_rls_open_visible",
+            scalar("SELECT count(*) FROM job_listings"
+                   " WHERE job_id = %s", (job_a,), user=job2) == 1)
+    rows = q("SELECT outcome FROM accept_job(%s)", (job_a,), user=job2)
+    r.check("job_accept_no_gate", rows[0][0] == "forbidden", str(rows))
+    rows = q("SELECT outcome FROM accept_job(%s)", (job_a,),
+             user=nk, settlement="on")
+    r.check("job_accept_kyc", rows[0][0] == "kyc_required", str(rows))
+    rows = q("SELECT outcome FROM accept_job(%s)", (str(uuid.uuid4()),),
+             user=job2, settlement="on")
+    r.check("job_accept_unknown", rows[0][0] == "unknown_job", str(rows))
+    rows = q("SELECT outcome FROM accept_job(%s)", (job_a,),
+             user=job1, settlement="on")
+    r.check("job_accept_self", rows[0][0] == "self_accept", str(rows))
+    q("INSERT INTO blocks (blocker, blocked) VALUES (%s, %s)",
+      (job4, job1))
+    rows = q("SELECT outcome FROM accept_job(%s)", (job_a,),
+             user=job4, settlement="on")
+    r.check("job_accept_blocked", rows[0][0] == "blocked", str(rows))
+    q("DELETE FROM blocks WHERE blocker = %s AND blocked = %s",
+      (job4, job1))
+    rows = q("SELECT outcome, engagement_id FROM accept_job(%s)",
+             (job_a,), user=job2, settlement="on")
+    r.check("job_accepted_a2", rows[0][0] == "accepted", str(rows))
+    eng_a2 = str(rows[0][1])
+    rows = q("SELECT outcome FROM accept_job(%s)", (job_a,),
+             user=job3, settlement="on")
+    r.check("job_accept_taken", rows[0][0] == "job_taken", str(rows))
+    r.check("job_a_hold_pending",
+            scalar("SELECT h.state FROM wallet_holds h"
+                   " JOIN job_engagements g ON g.hold_id = h.hold_id"
+                   " WHERE g.engagement_id = %s", (eng_a2,)) == "pending")
+    # A hold parks availability without a ledger entry — the poster's
+    # balance only moves when _job_pay_held posts the paired entries.
+    r.check("job_a_poster_balance_parked",
+            balance(wallets[job1]) == 200_000,
+            str(balance(wallets[job1])))
+    # The done stamp: worker-only, once, ungated.
+    rows = q("SELECT mark_job_done(%s)", (eng_a2,), user=job1)
+    r.check("job_done_not_worker", rows[0][0] == "forbidden", str(rows))
+    rows = q("SELECT mark_job_done(%s)", (eng_a2,), user=job2)
+    r.check("job_marked_done_a2", rows[0][0] == "marked_done", str(rows))
+    rows = q("SELECT mark_job_done(%s)", (eng_a2,), user=job2)
+    r.check("job_done_twice",
+            rows[0][0] == "already_marked_done", str(rows))
+    rows = q("SELECT complete_job(%s)", (job_a,), user=job2)
+    r.check("job_complete_not_poster", rows[0][0] == "forbidden",
+            str(rows))
+    rows = q("SELECT complete_job(%s)", (job_a,), user=job1)
+    r.check("job_complete_no_gate", rows[0][0] == "forbidden", str(rows))
+    rows = q("SELECT complete_job(%s)", (job_a,),
+             user=job1, settlement="on")
+    r.check("job_completed_a", rows[0][0] == "completed", str(rows))
+    r.check("job_a_balances",
+            balance(wallets[job1]) == 175_000
+            and balance(wallets[job2]) == 25_000,
+            f"{balance(wallets[job1])} / {balance(wallets[job2])}")
+    rows = q("SELECT complete_job(%s)", (job_a,),
+             user=job1, settlement="on")
+    r.check("job_complete_again", rows[0][0] == "illegal_state",
+            str(rows))
+
+    # Flow D: a worker-raised dispute — completion leaves it parked;
+    # the moderated release pays the worker after the job has closed.
+    rows = q("SELECT outcome, job_id FROM create_job"
+             " ('Parcel Delivery', 'delivery', 40000,"
+             "  now() + interval '5 days')", (), user=job1)
+    r.check("job_created_d", rows[0][0] == "created", str(rows))
+    job_d = str(rows[0][1])
+    rows = q("SELECT outcome, engagement_id FROM accept_job(%s)",
+             (job_d,), user=job3, settlement="on")
+    r.check("job_accepted_d3", rows[0][0] == "accepted", str(rows))
+    eng_d3 = str(rows[0][1])
+    rows = q("SELECT dispute_job(%s)", (eng_d3,), user=job5)
+    r.check("job_dispute_not_party", rows[0][0] == "forbidden", str(rows))
+    rows = q("SELECT dispute_job(%s)", (eng_d3,), user=job3)
+    r.check("job_disputed_d3", rows[0][0] == "disputed", str(rows))
+    rows = q("SELECT complete_job(%s)", (job_d,),
+             user=job1, settlement="on")
+    r.check("job_completed_d", rows[0][0] == "completed", str(rows))
+    r.check("job_d_disputed_survives",
+            scalar("SELECT state FROM job_engagements"
+                   " WHERE engagement_id = %s", (eng_d3,)) == "disputed")
+    r.check("job_d_balances_parked",
+            balance(wallets[job1]) == 175_000
+            and balance(wallets[job3]) == 0,
+            f"{balance(wallets[job1])} / {balance(wallets[job3])}")
+    rows = q("SELECT resolve_job(%s, 'release')", (eng_d3,),
+             user=job1, settlement="on")
+    r.check("job_resolve_not_mod", rows[0][0] == "forbidden", str(rows))
+    rows = q("SELECT resolve_job(%s, 'split')", (eng_d3,),
+             user=mod1, moderator="on", settlement="on")
+    r.check("job_resolve_bad_decision",
+            rows[0][0] == "invalid_decision", str(rows))
+    rows = q("SELECT resolve_job(%s, 'release')", (eng_d3,),
+             user=mod1, moderator="on", settlement="on")
+    r.check("job_resolved_release", rows[0][0] == "resolved", str(rows))
+    r.check("job_d3_paid",
+            scalar("SELECT state FROM job_engagements"
+                   " WHERE engagement_id = %s", (eng_d3,)) == "paid")
+    r.check("job_d_balances",
+            balance(wallets[job1]) == 135_000
+            and balance(wallets[job3]) == 40_000,
+            f"{balance(wallets[job1])} / {balance(wallets[job3])}")
+
+    # Flow E: the worker never stamps done — completion refuses
+    # not_marked_done; the POSTER raises the dispute (either-party)
+    # and the moderated refund makes the poster whole.
+    rows = q("SELECT outcome, job_id FROM create_job"
+             " ('Shelf Assembly', 'repairs', 10000,"
+             "  now() + interval '5 days')", (), user=job1)
+    r.check("job_created_e", rows[0][0] == "created", str(rows))
+    job_e = str(rows[0][1])
+    rows = q("SELECT outcome, engagement_id FROM accept_job(%s)",
+             (job_e,), user=job4, settlement="on")
+    r.check("job_accepted_e4", rows[0][0] == "accepted", str(rows))
+    eng_e4 = str(rows[0][1])
+    rows = q("SELECT complete_job(%s)", (job_e,),
+             user=job1, settlement="on")
+    r.check("job_complete_not_marked",
+            rows[0][0] == "not_marked_done", str(rows))
+    rows = q("SELECT dispute_job(%s)", (eng_e4,), user=job1)
+    r.check("job_disputed_e_poster", rows[0][0] == "disputed", str(rows))
+    rows = q("SELECT resolve_job(%s, 'refund')", (eng_e4,),
+             user=mod1, moderator="on", settlement="on")
+    r.check("job_resolved_refund", rows[0][0] == "resolved", str(rows))
+    r.check("job_e4_refunded",
+            scalar("SELECT state FROM job_engagements"
+                   " WHERE engagement_id = %s", (eng_e4,)) == "refunded")
+    r.check("job_e_balances",
+            balance(wallets[job1]) == 135_000
+            and balance(wallets[job4]) == 0,
+            f"{balance(wallets[job1])} / {balance(wallets[job4])}")
+
+    # Flow B: a cancellation refunds the live engagement atomically.
+    rows = q("SELECT outcome, job_id FROM create_job"
+             " ('Airport Pickup', 'delivery', 30000,"
+             "  now() + interval '3 days')", (), user=job5)
+    r.check("job_created_b", rows[0][0] == "created", str(rows))
+    job_b = str(rows[0][1])
+    rows = q("SELECT outcome, engagement_id FROM accept_job(%s)",
+             (job_b,), user=job3, settlement="on")
+    r.check("job_accepted_b3", rows[0][0] == "accepted", str(rows))
+    eng_b3 = str(rows[0][1])
+    rows = q("SELECT cancel_job(%s)", (job_b,), user=job3)
+    r.check("job_cancel_not_poster", rows[0][0] == "forbidden", str(rows))
+    rows = q("SELECT cancel_job(%s)", (job_b,), user=job5)
+    r.check("job_cancel_no_gate", rows[0][0] == "forbidden", str(rows))
+    rows = q("SELECT cancel_job(%s)", (job_b,),
+             user=job5, settlement="on")
+    r.check("job_cancelled_b", rows[0][0] == "cancelled", str(rows))
+    r.check("job_b3_refunded",
+            scalar("SELECT state FROM job_engagements"
+                   " WHERE engagement_id = %s", (eng_b3,)) == "refunded")
+    r.check("job_b_balances",
+            balance(wallets[job5]) == 50_000
+            and balance(wallets[job3]) == 40_000,
+            f"{balance(wallets[job5])} / {balance(wallets[job3])}")
+    rows = q("SELECT outcome FROM accept_job(%s)", (job_b,),
+             user=job4, settlement="on")
+    r.check("job_accept_cancelled", rows[0][0] == "illegal_state",
+            str(rows))
+    rows = q("SELECT cancel_job(%s)", (job_b,),
+             user=job5, settlement="on")
+    r.check("job_cancel_twice", rows[0][0] == "illegal_state", str(rows))
+
+    # Flow C: the auto-cancel clock — a job still open 30 days after
+    # its needed-by cancels with a full refund; acceptance closes at
+    # the needed-by; the expirer refuses to run without the gate.
+    rows = q("SELECT outcome, job_id FROM create_job"
+             " ('Garden Cleanup', 'cleaning', 20000,"
+             "  now() + interval '1 day')", (), user=job1)
+    r.check("job_created_c", rows[0][0] == "created", str(rows))
+    job_c = str(rows[0][1])
+    rows = q("SELECT outcome, engagement_id FROM accept_job(%s)",
+             (job_c,), user=job4, settlement="on")
+    r.check("job_accepted_c4", rows[0][0] == "accepted", str(rows))
+    eng_c4 = str(rows[0][1])
+    conn.execute("SET session_replication_role = replica")
+    conn.execute("UPDATE job_listings"
+                 " SET needed_by = now() - interval '31 days'"
+                 " WHERE job_id = %s", (job_c,))
+    conn.execute("SET session_replication_role = DEFAULT")
+    rows = q("SELECT outcome FROM accept_job(%s)", (job_c,),
+             user=job2, settlement="on")
+    r.check("job_accept_c_expired",
+            rows[0][0] == "listing_expired", str(rows))
+    try:
+        q("SELECT expire_stale_jobs()")
+        r.check("job_expirer_raise", False, "no exception")
+    except Exception as exc:  # noqa: BLE001 — the definer MUST raise
+        r.check("job_expirer_raise", "AMD-JOB-06" in str(exc),
+                str(exc)[:200])
+    r.check("job_expire_c",
+            scalar("SELECT expire_stale_jobs()", (),
+                   settlement="on") == 1)
+    r.check("job_c_cancelled",
+            scalar("SELECT state FROM job_listings"
+                   " WHERE job_id = %s", (job_c,)) == "cancelled")
+    r.check("job_c4_refunded",
+            scalar("SELECT state FROM job_engagements"
+                   " WHERE engagement_id = %s", (eng_c4,)) == "refunded")
+    r.check("job_c_balances",
+            balance(wallets[job1]) == 135_000
+            and balance(wallets[job4]) == 0,
+            f"{balance(wallets[job1])} / {balance(wallets[job4])}")
+
+    # The listing_expired refusal needs an UNTAKEN stale listing: an
+    # open job nobody accepted, aged past its needed-by.
+    rows = q("SELECT outcome, job_id FROM create_job"
+             " ('Document Run', 'errand', 5000,"
+             "  now() + interval '1 day')", (), user=job5)
+    r.check("job_created_f", rows[0][0] == "created", str(rows))
+    job_f = str(rows[0][1])
+    conn.execute("SET session_replication_role = replica")
+    conn.execute("UPDATE job_listings"
+                 " SET needed_by = now() - interval '1 hour'"
+                 " WHERE job_id = %s", (job_f,))
+    conn.execute("SET session_replication_role = DEFAULT")
+    rows = q("SELECT outcome FROM accept_job(%s)", (job_f,),
+             user=job2, settlement="on")
+    r.check("job_accept_f_expired",
+            rows[0][0] == "listing_expired", str(rows))
+    rows = q("SELECT cancel_job(%s)", (job_f,),
+             user=job5, settlement="on")
+    r.check("job_cancelled_f", rows[0][0] == "cancelled", str(rows))
+
+    # AMD-JOB-01/03/06: append-only log, immutable terms, the one-time
+    # stamp, the DSAR surface, reconciliation and the default-on
+    # vertical.
+    try:
+        q("DELETE FROM job_log WHERE job_id = %s", (job_a,))
+        r.check("job_log_guard", False, "no exception")
+    except Exception as exc:  # noqa: BLE001 — the guard MUST raise
+        r.check("job_log_guard", "AMD-JOB-06" in str(exc),
+                str(exc)[:200])
+    try:
+        q("UPDATE job_listings SET title = 'x' WHERE job_id = %s",
+          (job_a,))
+        r.check("job_terms_immutable", False, "no exception")
+    except Exception as exc:  # noqa: BLE001 — the guard MUST raise
+        r.check("job_terms_immutable", "AMD-JOB-01" in str(exc),
+                str(exc)[:200])
+    try:
+        q("UPDATE job_engagements SET done_at = now()"
+          " WHERE engagement_id = %s", (eng_b3,))
+        r.check("job_stamp_once", False, "no exception")
+    except Exception as exc:  # noqa: BLE001 — the guard MUST raise
+        r.check("job_stamp_once", "AMD-JOB-03" in str(exc),
+                str(exc)[:200])
+    exp_job = scalar("SELECT dsar_export(%s)", (job1,), user=job1)
+    r.check("job_dsar_export",
+            exp_job is not None and "jobs" in exp_job
+            and any(j["role"] == "poster"
+                    and j["payMinor"] == 25000
+                    and j["title"] == "Market Run"
+                    and len(j["engagements"]) == 1
+                    for j in exp_job["jobs"])
+            and all(k in exp_job for k in (
+                "estates", "savings", "lending", "insurance", "events",
+                "onboardingApplications", "whatsapp")),
+            str(exp_job)[:200])
+    rec_job = scalar("SELECT wallet_reconciliation()", (),
+                     user=mod1, moderator="on")
+    r.check("job_reconciliation_keys",
+            rec_job is not None
+            and all(k in rec_job for k in (
+                "openJobDisputes", "oldestJobDisputeSeconds",
+                "stuckJobEngagements"))
+            and rec_job["openJobDisputes"] == 0
+            and rec_job["stuckJobEngagements"] == 0,
+            str(rec_job)[:200])
+    r.check("job_vertical_default_on",
+            scalar("SELECT vertical_enabled('jobs')", (),
+                   user=job5) is True)
+    # created, accepted, marked_done, paid, completed.
+    r.check("job_log_recorded",
+            scalar("SELECT count(*) FROM job_log"
+                   " WHERE job_id = %s", (job_a,)) == 5)
+    r.check("job_final_zero_pending_holds",
+            scalar("SELECT count(*) FROM wallet_holds"
+                   " WHERE state = 'pending'") == 0)
+
     # ------------------------- phase 9: reconciliation + guards + ledger ---
     rec = scalar("SELECT wallet_reconciliation()", (),
                  user=mod1, moderator="on")

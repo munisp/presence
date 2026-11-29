@@ -518,7 +518,7 @@ def test_openapi_post_windows():
     assert len(re.findall(r"\n    post:", OPENAPI[dating:esc])) == 10
     # Batch 74 re-bounds: the 8 lending POSTs land in the same
     # window, 55 -> 63 (batch 74 pins them separately).
-    assert len(re.findall(r"\n    post:", OPENAPI[esc:comps])) == 78
+    assert len(re.findall(r"\n    post:", OPENAPI[esc:comps])) == 85
 
 
 def test_every_savings_openapi_post_declares_idempotency():

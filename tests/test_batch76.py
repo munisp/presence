@@ -554,16 +554,14 @@ def test_openapi_post_windows():
     comps = OPENAPI.index("components:")
     assert len(re.findall(r"\n    post:", OPENAPI[bond:dating])) == 18
     assert len(re.findall(r"\n    post:", OPENAPI[dating:esc])) == 10
-    assert len(re.findall(r"\n    post:", OPENAPI[esc:comps])) == 78
+    assert len(re.findall(r"\n    post:", OPENAPI[esc:comps])) == 85
 
 
 def test_every_events_openapi_post_declares_idempotency():
     # The events block lands between the batch-75 insurance block and
-    # the batch-62 onboarding paths; the window ends at the first
-    # onboarding path.
+    # the batch-77 jobs block; the window ends at the first jobs path.
     start = OPENAPI.index("  /v1/events:")
-    section = OPENAPI[start:OPENAPI.index("  /v1/account/onboarding:",
-                                          start)]
+    section = OPENAPI[start:OPENAPI.index("  /v1/jobs:", start)]
     posts = [m.start() for m in re.finditer(r"\n    post:", section)]
     assert len(posts) == 7  # create, cancel, purchase, check-in,
                             # dispute, complete, resolve

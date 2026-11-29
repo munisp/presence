@@ -513,15 +513,15 @@ def test_openapi_post_windows():
     comps = OPENAPI.index("components:")
     assert len(re.findall(r"\n    post:", OPENAPI[bond:dating])) == 18
     assert len(re.findall(r"\n    post:", OPENAPI[dating:esc])) == 10
-    assert len(re.findall(r"\n    post:", OPENAPI[esc:comps])) == 63
+    assert len(re.findall(r"\n    post:", OPENAPI[esc:comps])) == 71
 
 
 def test_every_lending_openapi_post_declares_idempotency():
     # The lending block lands between the batch-73 estates block and the
-    # batch-62 onboarding paths; the window ends at the first onboarding
+    # batch-75 insurance block; the window ends at the first insurance
     # path.
     start = OPENAPI.index("  /v1/lending/requests:")
-    section = OPENAPI[start:OPENAPI.index("  /v1/account/onboarding:",
+    section = OPENAPI[start:OPENAPI.index("  /v1/insurance/requests:",
                                           start)]
     posts = [m.start() for m in re.finditer(r"\n    post:", section)]
     assert len(posts) == 8  # create, cancel, fund, repay, confirm,

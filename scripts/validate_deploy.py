@@ -1702,6 +1702,35 @@ def main() -> int:
         and (ROOT / "tests" / "test_batch74.py").exists(),
     )
 
+    # ---------------------------------------------------- batch 75 --------
+    ins_mig_path = ROOT / "db" / "migrations" / "0045_insurance.sql"
+    ins_mig_src = ins_mig_path.read_text() if ins_mig_path.exists() else ""
+    check(
+        "AMD-INS-01..06 micro-cover: policies, two-sided escrow, claims, clocks",
+        all(anchor in ins_mig_src for anchor in (
+            "CREATE TABLE insurance_policies (",
+            "CREATE TABLE insurance_claims (",
+            "CREATE OR REPLACE FUNCTION underwrite_policy(",
+            "CREATE OR REPLACE FUNCTION file_claim(",
+            "CREATE OR REPLACE FUNCTION accept_claim(",
+            "CREATE OR REPLACE FUNCTION resolve_insurance_claim(",
+            "'openInsuranceDisputes'",
+        )),
+    )
+    check(
+        "batch-75 migration rides both initdb mounts as 47",
+        "=db/migrations/0045_insurance.sql" in k8s_readme_src
+        and "/docker-entrypoint-initdb.d/47_insurance.sql:ro"
+        in compose_src,
+    )
+    check(
+        "batch-75 docs + tests: addendum AMD-INS, OpenAPI insurance block, pytest mirror",
+        "AMD-INS-04" in (ROOT / "docs" / "spec" / "srs-addendum-001.md").read_text()
+        and "/v1/insurance/requests:"
+        in (ROOT / "docs" / "api" / "openapi.yaml").read_text()
+        and (ROOT / "tests" / "test_batch75.py").exists(),
+    )
+
     print()
     if failures:
         print(f"{len(failures)} check(s) FAILED")

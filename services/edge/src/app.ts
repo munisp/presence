@@ -47,6 +47,7 @@ import { registerServiceRoutes } from "./routes/services.js";
 import { registerSavingsRoutes } from "./routes/savings.js";
 import { registerEstateRoutes } from "./routes/estates.js";
 import { registerLendingRoutes } from "./routes/lending.js";
+import { registerInsuranceRoutes } from "./routes/insurance.js";
 import { registerWalletRailRoutes } from "./routes/walletRail.js";
 import { registerRoomRoutes } from "./routes/rooms.js";
 import { registerScanRoutes } from "./routes/scan.js";
@@ -248,6 +249,10 @@ export async function buildApp(ctx: EdgeContext) {
     // inside withSettlement; requests, cancel, forgive and dispute move
     // none.
     registerLendingRoutes(authed, ctx);
+    // AMD-INS-01..06: micro-cover — underwrite/accept/resolve move value
+    // inside withSettlement; requests, cancel, claims, reject and dispute
+    // move none.
+    registerInsuranceRoutes(authed, ctx);
     // AMD-ONB-01..06: stakeholder onboarding — applicant surface on plain
     // RLS, the decision surface under withModerator; no value moves.
     registerOnboardingRoutes(authed, ctx);

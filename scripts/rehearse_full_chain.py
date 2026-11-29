@@ -2887,6 +2887,397 @@ def main() -> int:
             scalar("SELECT vertical_enabled('lending')", (),
                    user=lnd5) is True)
 
+    # ------------------------- phase 8m: member-to-member micro-cover ------
+    # AMD-INS-01..06: two-sided escrow cover over wallet holds — atomic
+    # underwriting (stake collateral + earned premium, void-before-return),
+    # claims that stay available with the rail down, provider decisions,
+    # moderated disputes, and the request-expiry / term-settle clocks.
+    ins1, ins2, ins3, ins4 = mkuser(), mkuser(), mkuser(), mkuser()
+    ins5, ins6 = mkuser(), mkuser()
+    for u in (ins1, ins2, ins3, ins4, ins5, ins6):
+        wallets[u] = wallet_of(u)
+    FUNDED[ins1] = 300_000
+    FUNDED[ins2] = 2_500_000
+    FUNDED[ins3] = 150_000
+    FUNDED[ins4] = 1_500_000
+    FUNDED[ins6] = 400_000
+    fund(wallets[ins1], FUNDED[ins1], "rehearsal-fund-ins1-01")
+    fund(wallets[ins2], FUNDED[ins2], "rehearsal-fund-ins2-01")
+    fund(wallets[ins3], FUNDED[ins3], "rehearsal-fund-ins3-01")
+    fund(wallets[ins4], FUNDED[ins4], "rehearsal-fund-ins4-01")
+    fund(wallets[ins6], FUNDED[ins6], "rehearsal-fund-ins6-01")
+
+    # Refusals the create definer owns: no caller, KYC, adult, and the
+    # AMD-INS-01 bounds.
+    rows = q("SELECT outcome FROM create_cover_request"
+             " (1000000, 50000, 'device', 30)")
+    r.check("ins_create_no_user", rows[0][0] == "forbidden", str(rows))
+    rows = q("SELECT outcome FROM create_cover_request"
+             " (1000000, 50000, 'device', 30)", (), user=nk)
+    r.check("ins_create_kyc", rows[0][0] == "kyc_required", str(rows))
+    rows = q("SELECT outcome FROM create_cover_request"
+             " (1000000, 50000, 'device', 30)", (), user=under)
+    r.check("ins_create_underage", rows[0][0] == "adult_required", str(rows))
+    for bad in (0, 5_000_001):
+        rows = q("SELECT outcome FROM create_cover_request"
+                 " (%s, 50000, 'device', 30)", (bad,), user=ins1)
+        r.check(f"ins_create_bad_cover_{bad}",
+                rows[0][0] == "invalid_cover", str(rows))
+    for bad in (0, 1_000_000):
+        rows = q("SELECT outcome FROM create_cover_request"
+                 " (1000000, %s, 'device', 30)", (bad,), user=ins1)
+        r.check(f"ins_create_bad_premium_{bad}",
+                rows[0][0] == "invalid_premium", str(rows))
+    rows = q("SELECT outcome FROM create_cover_request"
+             " (1000000, 50000, 'life', 30)", (), user=ins1)
+    r.check("ins_create_bad_category",
+            rows[0][0] == "invalid_category", str(rows))
+    for bad in (6, 366):
+        rows = q("SELECT outcome FROM create_cover_request"
+                 " (1000000, 50000, 'device', %s)", (bad,), user=ins1)
+        r.check(f"ins_create_bad_term_{bad}",
+                rows[0][0] == "invalid_term", str(rows))
+
+    # Atomicity: the premium hold fails — the stake voids before the
+    # refusal returns, and the policy stays open.
+    rows = q("SELECT outcome, policy_id FROM create_cover_request"
+             " (200000, 150000, 'asset', 30)", (), user=ins5)
+    r.check("ins_created_atomic", rows[0][0] == "created", str(rows))
+    pol_at = str(rows[0][1])
+    rows = q("SELECT underwrite_policy(%s)", (pol_at,),
+             user=ins2, settlement="on")
+    r.check("ins_underwrite_premium_insufficient",
+            rows[0][0] == "insufficient_funds", str(rows))
+    r.check("ins_atomic_stake_voided",
+            balance(wallets[ins2]) == 2_500_000,
+            str(balance(wallets[ins2])))
+    r.check("ins_atomic_no_pending",
+            scalar("SELECT count(*) FROM wallet_holds"
+                   " WHERE state = 'pending'") == 0)
+    r.check("ins_atomic_still_open",
+            scalar("SELECT state FROM insurance_policies"
+                   " WHERE policy_id = %s", (pol_at,)) == "open")
+    rows = q("SELECT cancel_cover_request(%s)", (pol_at,), user=ins2)
+    r.check("ins_cancel_not_covered", rows[0][0] == "forbidden", str(rows))
+    rows = q("SELECT cancel_cover_request(%s)", (pol_at,), user=ins5)
+    r.check("ins_cancelled", rows[0][0] == "cancelled", str(rows))
+    rows = q("SELECT cancel_cover_request(%s)", (pol_at,), user=ins5)
+    r.check("ins_cancel_twice", rows[0][0] == "illegal_state", str(rows))
+
+    # Flow A: underwrite -> claim -> accept (the payout path).
+    rows = q("SELECT outcome, policy_id FROM create_cover_request"
+             " (1000000, 50000, 'device', 30)", (), user=ins1)
+    r.check("ins_created_a", rows[0][0] == "created", str(rows))
+    pol_a = str(rows[0][1])
+    r.check("ins_rls_open_visible",
+            scalar("SELECT count(*) FROM insurance_policies"
+                   " WHERE policy_id = %s", (pol_a,), user=ins2) == 1)
+    rows = q("SELECT underwrite_policy(%s)", (pol_a,), user=ins2)
+    r.check("ins_underwrite_no_gate", rows[0][0] == "forbidden", str(rows))
+    rows = q("SELECT underwrite_policy(%s)", (pol_a,),
+             user=nk, settlement="on")
+    r.check("ins_underwrite_kyc", rows[0][0] == "kyc_required", str(rows))
+    rows = q("SELECT underwrite_policy(%s)", (pol_a,),
+             user=under, settlement="on")
+    r.check("ins_underwrite_underage",
+            rows[0][0] == "adult_required", str(rows))
+    rows = q("SELECT underwrite_policy(%s)", (str(uuid.uuid4()),),
+             user=ins2, settlement="on")
+    r.check("ins_underwrite_unknown",
+            rows[0][0] == "unknown_policy", str(rows))
+    rows = q("SELECT underwrite_policy(%s)", (pol_a,),
+             user=ins1, settlement="on")
+    r.check("ins_underwrite_self",
+            rows[0][0] == "self_underwriting", str(rows))
+    q("INSERT INTO blocks (blocker, blocked) VALUES (%s, %s)", (ins2, ins1))
+    rows = q("SELECT underwrite_policy(%s)", (pol_a,),
+             user=ins2, settlement="on")
+    r.check("ins_underwrite_blocked", rows[0][0] == "blocked", str(rows))
+    q("DELETE FROM blocks WHERE blocker = %s AND blocked = %s", (ins2, ins1))
+    rows = q("SELECT underwrite_policy(%s)", (pol_a,),
+             user=ins6, settlement="on")
+    r.check("ins_underwrite_stake_insufficient",
+            rows[0][0] == "insufficient_funds", str(rows))
+    rows = q("SELECT underwrite_policy(%s)", (pol_a,),
+             user=ins2, settlement="on")
+    r.check("ins_underwritten_a", rows[0][0] == "underwritten", str(rows))
+    rows = q("SELECT underwrite_policy(%s)", (pol_a,),
+             user=ins4, settlement="on")
+    r.check("ins_underwrite_again", rows[0][0] == "illegal_state", str(rows))
+    r.check("ins_two_holds_pending",
+            scalar("SELECT count(*) FROM wallet_holds h"
+                   " JOIN insurance_policies p"
+                   " ON h.hold_id = p.stake_hold_id"
+                   " OR h.hold_id = p.premium_hold_id"
+                   " WHERE p.policy_id = %s AND h.state = 'pending'",
+                   (pol_a,)) == 2)
+    r.check("ins_term_ends_set",
+            scalar("SELECT term_ends_at BETWEEN underwritten_at + interval '29 days'"
+                   " AND underwritten_at + interval '31 days'"
+                   " FROM insurance_policies WHERE policy_id = %s",
+                   (pol_a,)) is True)
+    rows = q("SELECT outcome FROM file_claim(%s, 'damage', current_date)",
+             (pol_a,), user=ins2)
+    r.check("ins_claim_not_covered", rows[0][0] == "forbidden", str(rows))
+    rows = q("SELECT outcome FROM file_claim(%s, 'act_of_god', current_date)",
+             (pol_a,), user=ins1)
+    r.check("ins_claim_bad_reason",
+            rows[0][0] == "invalid_reason", str(rows))
+    rows = q("SELECT outcome FROM file_claim"
+             " (%s, 'damage', current_date + 1)", (pol_a,), user=ins1)
+    r.check("ins_claim_future_date",
+            rows[0][0] == "invalid_incident_date", str(rows))
+    rows = q("SELECT outcome, claim_id FROM file_claim"
+             " (%s, 'damage', current_date)", (pol_a,), user=ins1)
+    r.check("ins_claimed_a", rows[0][0] == "filed", str(rows))
+    claim_a = str(rows[0][1])
+    rows = q("SELECT outcome FROM file_claim(%s, 'loss', current_date)",
+             (pol_a,), user=ins1)
+    r.check("ins_claim_pending", rows[0][0] == "claim_pending", str(rows))
+    rows = q("SELECT accept_claim(%s)", (claim_a,), user=ins1)
+    r.check("ins_accept_not_provider", rows[0][0] == "forbidden", str(rows))
+    rows = q("SELECT accept_claim(%s)", (claim_a,), user=ins2)
+    r.check("ins_accept_no_gate", rows[0][0] == "forbidden", str(rows))
+    rows = q("SELECT accept_claim(%s)", (claim_a,),
+             user=ins2, settlement="on")
+    r.check("ins_accepted_a", rows[0][0] == "accepted", str(rows))
+    r.check("ins_policy_paid_out",
+            scalar("SELECT state FROM insurance_policies"
+                   " WHERE policy_id = %s", (pol_a,)) == "paid_out")
+    r.check("ins_a_balances",
+            balance(wallets[ins1]) == 1_250_000
+            and balance(wallets[ins2]) == 1_550_000,
+            f"{balance(wallets[ins1])} / {balance(wallets[ins2])}")
+    r.check("ins_no_pending_after_payout",
+            scalar("SELECT count(*) FROM wallet_holds"
+                   " WHERE state = 'pending'") == 0)
+    rows = q("SELECT accept_claim(%s)", (claim_a,),
+             user=ins2, settlement="on")
+    r.check("ins_accept_again", rows[0][0] == "illegal_state", str(rows))
+
+    # Flow B: reject -> re-file -> dispute -> uphold.
+    rows = q("SELECT outcome, policy_id FROM create_cover_request"
+             " (500000, 40000, 'asset', 14)", (), user=ins3)
+    r.check("ins_created_b", rows[0][0] == "created", str(rows))
+    pol_b = str(rows[0][1])
+    rows = q("SELECT underwrite_policy(%s)", (pol_b,),
+             user=ins4, settlement="on")
+    r.check("ins_underwritten_b", rows[0][0] == "underwritten", str(rows))
+    rows = q("SELECT outcome, claim_id FROM file_claim"
+             " (%s, 'loss', current_date)", (pol_b,), user=ins3)
+    r.check("ins_claimed_b", rows[0][0] == "filed", str(rows))
+    claim_b = str(rows[0][1])
+    rows = q("SELECT reject_claim(%s)", (claim_b,), user=ins3)
+    r.check("ins_reject_not_provider", rows[0][0] == "forbidden", str(rows))
+    rows = q("SELECT reject_claim(%s)", (claim_b,), user=ins4)
+    r.check("ins_rejected_b", rows[0][0] == "rejected", str(rows))
+    rows = q("SELECT outcome, claim_id FROM file_claim"
+             " (%s, 'theft', current_date)", (pol_b,), user=ins3)
+    r.check("ins_refile_after_rejection", rows[0][0] == "filed", str(rows))
+    claim_b2 = str(rows[0][1])
+    r.check("ins_refile_new_row", claim_b2 != claim_b)
+    rows = q("SELECT reject_claim(%s)", (claim_b2,), user=ins4)
+    r.check("ins_rejected_b2", rows[0][0] == "rejected", str(rows))
+    rows = q("SELECT dispute_claim(%s)", (claim_b2,), user=ins4)
+    r.check("ins_dispute_not_covered", rows[0][0] == "forbidden", str(rows))
+    rows = q("SELECT dispute_claim(%s)", (claim_b2,), user=ins3)
+    r.check("ins_disputed_b", rows[0][0] == "disputed", str(rows))
+    rec_ins = scalar("SELECT wallet_reconciliation()", (),
+                     user=mod1, moderator="on")
+    r.check("ins_recon_counts_dispute",
+            rec_ins is not None and rec_ins["openInsuranceDisputes"] == 1,
+            str(rec_ins)[:200])
+    rows = q("SELECT resolve_insurance_claim(%s, 'uphold')", (claim_b2,),
+             user=ins3, settlement="on")
+    r.check("ins_resolve_not_mod", rows[0][0] == "forbidden", str(rows))
+    rows = q("SELECT resolve_insurance_claim(%s, 'uphold')", (claim_b2,),
+             user=mod1, moderator="on")
+    r.check("ins_resolve_no_gate", rows[0][0] == "forbidden", str(rows))
+    rows = q("SELECT resolve_insurance_claim(%s, 'split')", (claim_b2,),
+             user=mod1, moderator="on", settlement="on")
+    r.check("ins_resolve_bad_decision",
+            rows[0][0] == "invalid_decision", str(rows))
+    rows = q("SELECT resolve_insurance_claim(%s, 'uphold')", (claim_b2,),
+             user=mod1, moderator="on", settlement="on")
+    r.check("ins_resolved_uphold", rows[0][0] == "resolved", str(rows))
+    r.check("ins_b_claim_upheld",
+            scalar("SELECT state FROM insurance_claims"
+                   " WHERE claim_id = %s", (claim_b2,)) == "upheld")
+    r.check("ins_b_policy_settled",
+            scalar("SELECT state FROM insurance_policies"
+                   " WHERE policy_id = %s", (pol_b,)) == "settled")
+    r.check("ins_b_balances",
+            balance(wallets[ins3]) == 110_000
+            and balance(wallets[ins4]) == 1_540_000,
+            f"{balance(wallets[ins3])} / {balance(wallets[ins4])}")
+    rows = q("SELECT resolve_insurance_claim(%s, 'uphold')", (claim_b2,),
+             user=mod1, moderator="on", settlement="on")
+    r.check("ins_resolve_twice", rows[0][0] == "illegal_state", str(rows))
+
+    # Flow C: dispute -> payout.
+    rows = q("SELECT outcome, policy_id FROM create_cover_request"
+             " (800000, 60000, 'travel', 60)", (), user=ins1)
+    r.check("ins_created_c", rows[0][0] == "created", str(rows))
+    pol_c = str(rows[0][1])
+    rows = q("SELECT underwrite_policy(%s)", (pol_c,),
+             user=ins2, settlement="on")
+    r.check("ins_underwritten_c", rows[0][0] == "underwritten", str(rows))
+    rows = q("SELECT outcome, claim_id FROM file_claim"
+             " (%s, 'theft', current_date)", (pol_c,), user=ins1)
+    r.check("ins_claimed_c", rows[0][0] == "filed", str(rows))
+    claim_c = str(rows[0][1])
+    rows = q("SELECT reject_claim(%s)", (claim_c,), user=ins2)
+    r.check("ins_rejected_c", rows[0][0] == "rejected", str(rows))
+    rows = q("SELECT dispute_claim(%s)", (claim_c,), user=ins1)
+    r.check("ins_disputed_c", rows[0][0] == "disputed", str(rows))
+    rows = q("SELECT resolve_insurance_claim(%s, 'payout')", (claim_c,),
+             user=mod2, moderator="on", settlement="on")
+    r.check("ins_resolved_payout", rows[0][0] == "resolved", str(rows))
+    r.check("ins_c_claim_paid",
+            scalar("SELECT state FROM insurance_claims"
+                   " WHERE claim_id = %s", (claim_c,)) == "paid")
+    r.check("ins_c_balances",
+            balance(wallets[ins1]) == 1_990_000
+            and balance(wallets[ins2]) == 810_000,
+            f"{balance(wallets[ins1])} / {balance(wallets[ins2])}")
+
+    # Flow D: a live claim pauses the term clock, then the provider pays.
+    rows = q("SELECT outcome, policy_id FROM create_cover_request"
+             " (200000, 20000, 'health', 7)", (), user=ins3)
+    r.check("ins_created_d", rows[0][0] == "created", str(rows))
+    pol_d = str(rows[0][1])
+    rows = q("SELECT underwrite_policy(%s)", (pol_d,),
+             user=ins4, settlement="on")
+    r.check("ins_underwritten_d", rows[0][0] == "underwritten", str(rows))
+    rows = q("SELECT outcome, claim_id FROM file_claim"
+             " (%s, 'accident', current_date)", (pol_d,), user=ins3)
+    r.check("ins_claimed_d", rows[0][0] == "filed", str(rows))
+    claim_d = str(rows[0][1])
+    conn.execute("SET session_replication_role = replica")
+    conn.execute("UPDATE insurance_policies"
+                 " SET term_ends_at = now() - interval '8 days'"
+                 " WHERE policy_id = %s", (pol_d,))
+    conn.execute("SET session_replication_role = DEFAULT")
+    rec_ins = scalar("SELECT wallet_reconciliation()", (),
+                     user=mod1, moderator="on")
+    r.check("ins_stuck_recon_counts",
+            rec_ins is not None and rec_ins["stuckInsurancePolicies"] == 1,
+            str(rec_ins)[:200])
+    r.check("ins_live_claim_shields_clock",
+            scalar("SELECT expire_stale_insurance()", (),
+                   settlement="on") == 0)
+    r.check("ins_d_still_active",
+            scalar("SELECT state FROM insurance_policies"
+                   " WHERE policy_id = %s", (pol_d,)) == "active")
+    rows = q("SELECT outcome FROM file_claim(%s, 'loss', current_date)",
+             (pol_d,), user=ins3)
+    r.check("ins_claim_after_term", rows[0][0] == "cover_ended", str(rows))
+    rows = q("SELECT accept_claim(%s)", (claim_d,),
+             user=ins4, settlement="on")
+    r.check("ins_accepted_d", rows[0][0] == "accepted", str(rows))
+    r.check("ins_d_balances",
+            balance(wallets[ins3]) == 290_000
+            and balance(wallets[ins4]) == 1_360_000,
+            f"{balance(wallets[ins3])} / {balance(wallets[ins4])}")
+
+    # Flow E: a clean term settles on the clock — stake voided, premium
+    # earned.
+    rows = q("SELECT outcome, policy_id FROM create_cover_request"
+             " (150000, 10000, 'other', 7)", (), user=ins3)
+    r.check("ins_created_e", rows[0][0] == "created", str(rows))
+    pol_e = str(rows[0][1])
+    rows = q("SELECT underwrite_policy(%s)", (pol_e,),
+             user=ins4, settlement="on")
+    r.check("ins_underwritten_e", rows[0][0] == "underwritten", str(rows))
+    conn.execute("SET session_replication_role = replica")
+    conn.execute("UPDATE insurance_policies"
+                 " SET term_ends_at = now() - interval '1 day'"
+                 " WHERE policy_id = %s", (pol_e,))
+    conn.execute("SET session_replication_role = DEFAULT")
+    r.check("ins_term_settle",
+            scalar("SELECT expire_stale_insurance()", (),
+                   settlement="on") == 1)
+    r.check("ins_e_settled",
+            scalar("SELECT state FROM insurance_policies"
+                   " WHERE policy_id = %s", (pol_e,)) == "settled")
+    r.check("ins_e_balances",
+            balance(wallets[ins3]) == 280_000
+            and balance(wallets[ins4]) == 1_370_000,
+            f"{balance(wallets[ins3])} / {balance(wallets[ins4])}")
+
+    # Flow F: an ununderwritten request expires at 30 days; the expirer
+    # refuses to run without the settlement gate.
+    rows = q("SELECT outcome, policy_id FROM create_cover_request"
+             " (50000, 10000, 'event', 7)", (), user=ins5)
+    r.check("ins_created_f", rows[0][0] == "created", str(rows))
+    pol_f = str(rows[0][1])
+    conn.execute("SET session_replication_role = replica")
+    conn.execute("UPDATE insurance_policies"
+                 " SET created_at = now() - interval '31 days'"
+                 " WHERE policy_id = %s", (pol_f,))
+    conn.execute("SET session_replication_role = DEFAULT")
+    try:
+        q("SELECT expire_stale_insurance()")
+        r.check("ins_expirer_raise", False, "no exception")
+    except Exception as exc:  # noqa: BLE001 — the definer MUST raise
+        r.check("ins_expirer_raise", "AMD-INS-05" in str(exc),
+                str(exc)[:200])
+    r.check("ins_expire_request",
+            scalar("SELECT expire_stale_insurance()", (),
+                   settlement="on") == 1)
+    r.check("ins_f_expired",
+            scalar("SELECT state FROM insurance_policies"
+                   " WHERE policy_id = %s", (pol_f,)) == "expired")
+    rows = q("SELECT underwrite_policy(%s)", (pol_f,),
+             user=ins6, settlement="on")
+    r.check("ins_underwrite_expired", rows[0][0] == "illegal_state", str(rows))
+
+    # AMD-INS-06: append-only events, immutable terms, the DSAR surface,
+    # reconciliation and the default-on vertical.
+    try:
+        q("DELETE FROM insurance_events WHERE policy_id = %s", (pol_a,))
+        r.check("ins_events_guard", False, "no exception")
+    except Exception as exc:  # noqa: BLE001 — the guard MUST raise
+        r.check("ins_events_guard", "AMD-INS-06" in str(exc),
+                str(exc)[:200])
+    try:
+        q("UPDATE insurance_policies SET cover_amount_minor = 1"
+          " WHERE policy_id = %s", (pol_a,))
+        r.check("ins_terms_immutable", False, "no exception")
+    except Exception as exc:  # noqa: BLE001 — the guard MUST raise
+        r.check("ins_terms_immutable", "AMD-INS-01" in str(exc),
+                str(exc)[:200])
+    exp_ins = scalar("SELECT dsar_export(%s)", (ins3,), user=ins3)
+    r.check("ins_dsar_export",
+            exp_ins is not None and "insurance" in exp_ins
+            and any(p["role"] == "covered"
+                    and p["coverAmountMinor"] == 200000
+                    and len(p["claims"]) == 1
+                    for p in exp_ins["insurance"])
+            and all(k in exp_ins for k in (
+                "estates", "savings", "lending", "onboardingApplications",
+                "whatsapp")),
+            str(exp_ins)[:200])
+    rec_ins = scalar("SELECT wallet_reconciliation()", (),
+                     user=mod1, moderator="on")
+    r.check("ins_reconciliation_keys",
+            rec_ins is not None
+            and all(k in rec_ins for k in (
+                "openInsuranceDisputes", "oldestInsuranceDisputeSeconds",
+                "stuckInsurancePolicies"))
+            and rec_ins["openInsuranceDisputes"] == 0
+            and rec_ins["stuckInsurancePolicies"] == 0,
+            str(rec_ins)[:200])
+    r.check("ins_vertical_default_on",
+            scalar("SELECT vertical_enabled('insurance')", (),
+                   user=ins5) is True)
+    r.check("ins_events_recorded",
+            scalar("SELECT count(*) FROM insurance_events"
+                   " WHERE policy_id = %s", (pol_a,)) == 4)
+    r.check("ins_final_zero_pending_holds",
+            scalar("SELECT count(*) FROM wallet_holds"
+                   " WHERE state = 'pending'") == 0)
+
     # ------------------------- phase 9: reconciliation + guards + ledger ---
     rec = scalar("SELECT wallet_reconciliation()", (),
                  user=mod1, moderator="on")

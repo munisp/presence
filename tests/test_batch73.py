@@ -693,22 +693,23 @@ def test_openapi_documents_the_surface():
 def test_openapi_post_windows():
     # The b59/b60 windows keep their counts; the escrow→components window
     # grew to 29 with batch 70, then by exactly the seven batch-72 savings
-    # POSTs, then by exactly the nineteen batch-73 estates POSTs (36 -> 55).
+    # POSTs, then by exactly the nineteen batch-73 estates POSTs (36 -> 55)
+    # and the eight batch-74 lending POSTs (55 -> 63).
     bond = OPENAPI.index("/v1/presence/bond:")
     dating = OPENAPI.index("/v1/dating/preferences:")
     esc = OPENAPI.index("/v1/moderation/escrow-resolutions:")
     comps = OPENAPI.index("components:")
     assert len(re.findall(r"\n    post:", OPENAPI[bond:dating])) == 18
     assert len(re.findall(r"\n    post:", OPENAPI[dating:esc])) == 10
-    assert len(re.findall(r"\n    post:", OPENAPI[esc:comps])) == 55
+    assert len(re.findall(r"\n    post:", OPENAPI[esc:comps])) == 63
 
 
 def test_every_estates_openapi_post_declares_idempotency():
     # The estates block lands between the batch-72 savings block and the
-    # batch-62 onboarding paths; the window ends at the first onboarding
-    # path.
+    # batch-74 lending block; the window ends at the first lending path
+    # (batch 74 re-bounds the onboarding end marker to its own block).
     start = OPENAPI.index("  /v1/estates:")
-    section = OPENAPI[start:OPENAPI.index("  /v1/account/onboarding:",
+    section = OPENAPI[start:OPENAPI.index("  /v1/lending/requests:",
                                           start)]
     posts = [m.start() for m in re.finditer(r"\n    post:", section)]
     assert len(posts) == 19  # create, join, leave, remove, close, due

@@ -2607,6 +2607,286 @@ def main() -> int:
             scalar("SELECT vertical_enabled('estates')", (),
                    user=est4) is True)
 
+    # ------------------------- phase 8l: member-to-member lending ---------
+    # AMD-LND-01..06: borrower-initiated credit over wallet holds — atomic
+    # funding, one-shot repayment with truncating bps maths, disputes that
+    # stay available with the rail down, lender forgiveness, and the
+    # request-expiry / default clocks.
+    lnd1, lnd2, lnd3, lnd4 = mkuser(), mkuser(), mkuser(), mkuser()
+    lnd5, lnd6 = mkuser(), mkuser()
+    under = mkuser(2010)
+    for u in (lnd1, lnd2, lnd3, lnd4, lnd5, lnd6):
+        wallets[u] = wallet_of(u)
+    FUNDED[lnd2] = 2_000_000
+    FUNDED[lnd4] = 1_000_000
+    FUNDED[lnd6] = 300_000
+    FUNDED[lnd1] = 200_000
+    FUNDED[lnd3] = 100_000
+    fund(wallets[lnd2], FUNDED[lnd2], "rehearsal-fund-lnd2-01")
+    fund(wallets[lnd4], FUNDED[lnd4], "rehearsal-fund-lnd4-01")
+    fund(wallets[lnd6], FUNDED[lnd6], "rehearsal-fund-lnd6-01")
+
+    # Refusals the create definer owns: no caller, KYC, adult, and the
+    # AMD-LND-01 bounds.
+    rows = q("SELECT outcome FROM create_loan_request(1000, 100, 30)")
+    r.check("lnd_create_no_user", rows[0][0] == "forbidden", str(rows))
+    rows = q("SELECT outcome FROM create_loan_request(1000, 100, 30)",
+             (), user=nk)
+    r.check("lnd_create_kyc", rows[0][0] == "kyc_required", str(rows))
+    rows = q("SELECT outcome FROM create_loan_request(1000, 100, 30)",
+             (), user=under)
+    r.check("lnd_create_underage", rows[0][0] == "adult_required", str(rows))
+    for bad in (0, 5_000_001):
+        rows = q("SELECT outcome FROM create_loan_request(%s, 100, 30)",
+                 (bad,), user=lnd1)
+        r.check(f"lnd_create_bad_principal_{bad}",
+                rows[0][0] == "invalid_principal", str(rows))
+    for bad in (-1, 2001):
+        rows = q("SELECT outcome FROM create_loan_request(1000, %s, 30)",
+                 (bad,), user=lnd1)
+        r.check(f"lnd_create_bad_interest_{bad}",
+                rows[0][0] == "invalid_interest", str(rows))
+    for bad in (6, 366):
+        rows = q("SELECT outcome FROM create_loan_request(1000, 100, %s)",
+                 (bad,), user=lnd1)
+        r.check(f"lnd_create_bad_term_{bad}",
+                rows[0][0] == "invalid_term", str(rows))
+
+    # Flow A: a funded-and-repaid loan.
+    rows = q("SELECT outcome, loan_id FROM create_loan_request"
+             " (1000000, 1000, 30)", (), user=lnd1)
+    r.check("lnd_created_a", rows[0][0] == "created", str(rows))
+    loan_a = str(rows[0][1])
+    r.check("lnd_rls_open_visible",
+            scalar("SELECT count(*) FROM lending_loans WHERE loan_id = %s",
+                   (loan_a,), user=lnd2) == 1)
+    rows = q("SELECT cancel_loan_request(%s)", (loan_a,), user=lnd2)
+    r.check("lnd_cancel_not_borrower",
+            rows[0][0] == "forbidden", str(rows))
+    rows = q("SELECT fund_loan(%s)", (loan_a,), user=lnd2)
+    r.check("lnd_fund_no_gate", rows[0][0] == "forbidden", str(rows))
+    rows = q("SELECT fund_loan(%s)", (loan_a,), user=nk, settlement="on")
+    r.check("lnd_fund_kyc", rows[0][0] == "kyc_required", str(rows))
+    rows = q("SELECT fund_loan(%s)", (loan_a,), user=under, settlement="on")
+    r.check("lnd_fund_underage", rows[0][0] == "adult_required", str(rows))
+    rows = q("SELECT fund_loan(%s)", (str(uuid.uuid4()),),
+             user=lnd2, settlement="on")
+    r.check("lnd_fund_unknown", rows[0][0] == "unknown_loan", str(rows))
+    rows = q("SELECT fund_loan(%s)", (loan_a,), user=lnd1, settlement="on")
+    r.check("lnd_fund_self", rows[0][0] == "self_funding", str(rows))
+    q("INSERT INTO blocks (blocker, blocked) VALUES (%s, %s)", (lnd2, lnd1))
+    rows = q("SELECT fund_loan(%s)", (loan_a,), user=lnd2, settlement="on")
+    r.check("lnd_fund_blocked", rows[0][0] == "blocked", str(rows))
+    q("DELETE FROM blocks WHERE blocker = %s AND blocked = %s", (lnd2, lnd1))
+    rows = q("SELECT fund_loan(%s)", (loan_a,), user=lnd5, settlement="on")
+    r.check("lnd_fund_insufficient",
+            rows[0][0] == "insufficient_funds", str(rows))
+    rows = q("SELECT fund_loan(%s)", (loan_a,), user=lnd2, settlement="on")
+    r.check("lnd_funded_a", rows[0][0] == "funded", str(rows))
+    rows = q("SELECT fund_loan(%s)", (loan_a,), user=lnd2, settlement="on")
+    r.check("lnd_fund_again", rows[0][0] == "illegal_state", str(rows))
+    r.check("lnd_fund_balances",
+            balance(wallets[lnd2]) == 1_000_000
+            and balance(wallets[lnd1]) == 1_000_000,
+            f"{balance(wallets[lnd2])} / {balance(wallets[lnd1])}")
+    r.check("lnd_no_pending_after_fund",
+            scalar("SELECT count(*) FROM wallet_holds"
+                   " WHERE state = 'pending'") == 0)
+    r.check("lnd_due_at_set",
+            scalar("SELECT due_at BETWEEN funded_at + interval '29 days'"
+                   " AND funded_at + interval '31 days'"
+                   " FROM lending_loans WHERE loan_id = %s",
+                   (loan_a,)) is True)
+    rows = q("SELECT outcome FROM repay_loan(%s)", (loan_a,),
+             user=lnd2, settlement="on")
+    r.check("lnd_repay_not_borrower", rows[0][0] == "forbidden", str(rows))
+    rows = q("SELECT outcome FROM repay_loan(%s)", (loan_a,),
+             user=lnd1, settlement="on")
+    r.check("lnd_repay_insufficient",
+            rows[0][0] == "insufficient_funds", str(rows))
+    fund(wallets[lnd1], FUNDED[lnd1], "rehearsal-fund-lnd1-01")
+    rows = q("SELECT outcome, repayment_id FROM repay_loan(%s)", (loan_a,),
+             user=lnd1, settlement="on")
+    r.check("lnd_repaid_held", rows[0][0] == "held", str(rows))
+    rep_a = str(rows[0][1])
+    r.check("lnd_repay_amount",
+            scalar("SELECT amount_minor FROM lending_repayments"
+                   " WHERE repayment_id = %s", (rep_a,)) == 1_100_000)
+    rows = q("SELECT outcome FROM repay_loan(%s)", (loan_a,),
+             user=lnd1, settlement="on")
+    r.check("lnd_repay_pending", rows[0][0] == "repayment_pending", str(rows))
+    rows = q("SELECT confirm_repayment(%s)", (loan_a,),
+             user=lnd1, settlement="on")
+    r.check("lnd_confirm_not_lender", rows[0][0] == "forbidden", str(rows))
+    rows = q("SELECT confirm_repayment(%s)", (loan_a,),
+             user=lnd2, settlement="on")
+    r.check("lnd_confirmed", rows[0][0] == "confirmed", str(rows))
+    r.check("lnd_loan_repaid",
+            scalar("SELECT state FROM lending_loans WHERE loan_id = %s",
+                   (loan_a,)) == "repaid")
+    r.check("lnd_final_balances",
+            balance(wallets[lnd1]) == 100_000
+            and balance(wallets[lnd2]) == 2_100_000,
+            f"{balance(wallets[lnd1])} / {balance(wallets[lnd2])}")
+    rows = q("SELECT confirm_repayment(%s)", (loan_a,),
+             user=lnd2, settlement="on")
+    r.check("lnd_confirm_again", rows[0][0] == "illegal_state", str(rows))
+
+    # Flow B: dispute -> refund (loan stands) -> re-repay -> release.
+    rows = q("SELECT outcome, loan_id FROM create_loan_request"
+             " (400000, 500, 14)", (), user=lnd3)
+    r.check("lnd_created_b", rows[0][0] == "created", str(rows))
+    loan_b = str(rows[0][1])
+    rows = q("SELECT fund_loan(%s)", (loan_b,), user=lnd4, settlement="on")
+    r.check("lnd_funded_b", rows[0][0] == "funded", str(rows))
+    fund(wallets[lnd3], FUNDED[lnd3], "rehearsal-fund-lnd3-01")
+    rows = q("SELECT outcome, repayment_id FROM repay_loan(%s)", (loan_b,),
+             user=lnd3, settlement="on")
+    r.check("lnd_b_repaid_held", rows[0][0] == "held", str(rows))
+    rep_b = str(rows[0][1])
+    r.check("lnd_b_held_amount",
+            scalar("SELECT amount_minor FROM lending_repayments"
+                   " WHERE repayment_id = %s", (rep_b,)) == 420_000)
+    rows = q("SELECT dispute_repayment(%s)", (rep_b,), user=lnd4)
+    r.check("lnd_dispute_not_borrower",
+            rows[0][0] == "forbidden", str(rows))
+    rows = q("SELECT dispute_repayment(%s)", (rep_b,), user=lnd3)
+    r.check("lnd_disputed", rows[0][0] == "disputed", str(rows))
+    rows = q("SELECT confirm_repayment(%s)", (loan_b,),
+             user=lnd4, settlement="on")
+    r.check("lnd_confirm_disputed",
+            rows[0][0] == "illegal_state", str(rows))
+    rows = q("SELECT resolve_loan_repayment(%s, 'refund')", (rep_b,),
+             user=lnd3, settlement="on")
+    r.check("lnd_resolve_not_mod", rows[0][0] == "forbidden", str(rows))
+    rows = q("SELECT resolve_loan_repayment(%s, 'split')", (rep_b,),
+             user=mod1, moderator="on", settlement="on")
+    r.check("lnd_resolve_bad_decision",
+            rows[0][0] == "invalid_decision", str(rows))
+    rows = q("SELECT resolve_loan_repayment(%s, 'refund')", (rep_b,),
+             user=mod1, moderator="on", settlement="on")
+    r.check("lnd_resolved_refund", rows[0][0] == "resolved", str(rows))
+    r.check("lnd_refund_restored",
+            balance(wallets[lnd3]) == 500_000, str(balance(wallets[lnd3])))
+    r.check("lnd_loan_still_active",
+            scalar("SELECT state FROM lending_loans WHERE loan_id = %s",
+                   (loan_b,)) == "active")
+    rows = q("SELECT resolve_loan_repayment(%s, 'refund')", (rep_b,),
+             user=mod1, moderator="on", settlement="on")
+    r.check("lnd_resolve_twice", rows[0][0] == "illegal_state", str(rows))
+    rows = q("SELECT outcome, repayment_id FROM repay_loan(%s)", (loan_b,),
+             user=lnd3, settlement="on")
+    r.check("lnd_re_repay_held", rows[0][0] == "held", str(rows))
+    rep_b2 = str(rows[0][1])
+    r.check("lnd_re_repay_new_row", rep_b2 != rep_b)
+    rows = q("SELECT dispute_repayment(%s)", (rep_b2,), user=lnd3)
+    r.check("lnd_re_disputed", rows[0][0] == "disputed", str(rows))
+    rows = q("SELECT forgive_loan(%s)", (loan_b,), user=lnd4)
+    r.check("lnd_forgive_with_dispute",
+            rows[0][0] == "repayment_pending", str(rows))
+    rows = q("SELECT resolve_loan_repayment(%s, 'release')", (rep_b2,),
+             user=mod2, moderator="on", settlement="on")
+    r.check("lnd_resolved_release", rows[0][0] == "resolved", str(rows))
+    r.check("lnd_b_repaid",
+            scalar("SELECT state FROM lending_loans WHERE loan_id = %s",
+                   (loan_b,)) == "repaid")
+    r.check("lnd_b_release_balances",
+            balance(wallets[lnd3]) == 80_000
+            and balance(wallets[lnd4]) == 1_020_000,
+            f"{balance(wallets[lnd3])} / {balance(wallets[lnd4])}")
+
+    # Flow C: the default clock, then forgiveness.
+    rows = q("SELECT outcome, loan_id FROM create_loan_request"
+             " (200000, 0, 7)", (), user=lnd5)
+    r.check("lnd_created_c", rows[0][0] == "created", str(rows))
+    loan_c = str(rows[0][1])
+    rows = q("SELECT fund_loan(%s)", (loan_c,), user=lnd6, settlement="on")
+    r.check("lnd_funded_c", rows[0][0] == "funded", str(rows))
+    conn.execute("SET session_replication_role = replica")
+    conn.execute("UPDATE lending_loans SET due_at = now() - interval '8 days'"
+                 " WHERE loan_id = %s", (loan_c,))
+    conn.execute("SET session_replication_role = DEFAULT")
+    try:
+        q("SELECT expire_stale_lending()")
+        r.check("lnd_expirer_raise", False, "no exception")
+    except Exception as exc:  # noqa: BLE001 — the definer MUST raise
+        r.check("lnd_expirer_raise", "AMD-LND-05" in str(exc),
+                str(exc)[:200])
+    r.check("lnd_expire_default",
+            scalar("SELECT expire_stale_lending()", (),
+                   settlement="on") == 1)
+    r.check("lnd_loan_defaulted",
+            scalar("SELECT state FROM lending_loans WHERE loan_id = %s",
+                   (loan_c,)) == "defaulted")
+    rows = q("SELECT outcome FROM repay_loan(%s)", (loan_c,),
+             user=lnd5, settlement="on")
+    r.check("lnd_repay_defaulted", rows[0][0] == "illegal_state", str(rows))
+    rows = q("SELECT forgive_loan(%s)", (loan_c,), user=lnd5)
+    r.check("lnd_forgive_not_lender", rows[0][0] == "forbidden", str(rows))
+    rows = q("SELECT forgive_loan(%s)", (loan_c,), user=lnd6)
+    r.check("lnd_forgiven", rows[0][0] == "forgiven", str(rows))
+    rows = q("SELECT forgive_loan(%s)", (loan_c,), user=lnd6)
+    r.check("lnd_forgive_twice", rows[0][0] == "illegal_state", str(rows))
+
+    # Flow D: an unfunded request expires at 30 days.
+    rows = q("SELECT outcome, loan_id FROM create_loan_request"
+             " (50000, 0, 7)", (), user=lnd5)
+    r.check("lnd_created_d", rows[0][0] == "created", str(rows))
+    loan_d = str(rows[0][1])
+    conn.execute("SET session_replication_role = replica")
+    conn.execute("UPDATE lending_loans"
+                 " SET created_at = now() - interval '31 days'"
+                 " WHERE loan_id = %s", (loan_d,))
+    conn.execute("SET session_replication_role = DEFAULT")
+    r.check("lnd_expire_request",
+            scalar("SELECT expire_stale_lending()", (),
+                   settlement="on") == 1)
+    r.check("lnd_loan_expired",
+            scalar("SELECT state FROM lending_loans WHERE loan_id = %s",
+                   (loan_d,)) == "expired")
+    rows = q("SELECT fund_loan(%s)", (loan_d,), user=lnd6, settlement="on")
+    r.check("lnd_fund_expired", rows[0][0] == "illegal_state", str(rows))
+
+    # AMD-LND-06: append-only events, immutable terms, the DSAR surface,
+    # reconciliation and the default-on vertical.
+    try:
+        q("DELETE FROM lending_events WHERE loan_id = %s", (loan_a,))
+        r.check("lnd_events_guard", False, "no exception")
+    except Exception as exc:  # noqa: BLE001 — the guard MUST raise
+        r.check("lnd_events_guard", "AMD-LND-06" in str(exc),
+                str(exc)[:200])
+    try:
+        q("UPDATE lending_loans SET principal_minor = 1 WHERE loan_id = %s",
+          (loan_a,))
+        r.check("lnd_terms_immutable", False, "no exception")
+    except Exception as exc:  # noqa: BLE001 — the guard MUST raise
+        r.check("lnd_terms_immutable", "AMD-LND-01" in str(exc),
+                str(exc)[:200])
+    exp_lnd = scalar("SELECT dsar_export(%s)", (lnd3,), user=lnd3)
+    r.check("lnd_dsar_export",
+            exp_lnd is not None and "lending" in exp_lnd
+            and any(l["role"] == "borrower"
+                    and l["principalMinor"] == 400000
+                    and len(l["repayments"]) == 2
+                    for l in exp_lnd["lending"])
+            and all(k in exp_lnd for k in (
+                "estates", "savings", "onboardingApplications",
+                "whatsapp")),
+            str(exp_lnd)[:200])
+    rec_lnd = scalar("SELECT wallet_reconciliation()", (),
+                     user=mod1, moderator="on")
+    r.check("lnd_reconciliation_keys",
+            rec_lnd is not None
+            and all(k in rec_lnd for k in (
+                "openLendingDisputes", "oldestLendingDisputeSeconds",
+                "stuckLendingLoans"))
+            and rec_lnd["openLendingDisputes"] == 0
+            and rec_lnd["stuckLendingLoans"] == 0,
+            str(rec_lnd)[:200])
+    r.check("lnd_vertical_default_on",
+            scalar("SELECT vertical_enabled('lending')", (),
+                   user=lnd5) is True)
+
     # ------------------------- phase 9: reconciliation + guards + ledger ---
     rec = scalar("SELECT wallet_reconciliation()", (),
                  user=mod1, moderator="on")

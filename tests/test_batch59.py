@@ -430,8 +430,10 @@ def test_openapi_documents_get_and_put_only():
     # contribute, settle, dispute, resolve) land in the same window,
     # 29 -> 36 (batch 72 pins them separately). Batch 73 re-bounds again:
     # the 19 estates POSTs land in the same window, 36 -> 55 (batch 73
-    # pins them separately).
-    assert len(re.findall(r"\n    post:", OPENAPI[esc:comps])) == 55
+    # pins them separately). Batch 74 re-bounds again: the 8 lending
+    # POSTs land in the same window, 55 -> 63 (batch 74 pins them
+    # separately).
+    assert len(re.findall(r"\n    post:", OPENAPI[esc:comps])) == 63
 
 
 # ---------------------------------------------------------------- deploy ---

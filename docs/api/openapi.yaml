@@ -5988,6 +5988,237 @@ paths:
         "403": { description: The caller is not the manager. }
         "404": { description: Unknown notice. }
         "409": { description: The notice is not live. }
+  /v1/lending/requests:
+    post:
+      summary: Post a loan request (AMD-LND-01)
+      description: >-
+        Member-to-member lending: the caller posts a principal
+        (1..5,000,000 minor units NGN), an interest rate (0..2000 bps —
+        at most 20%) and a term (7..365 days). No free text anywhere on
+        a loan. No value moves — the caller must be KYC-verified and 18+;
+        the definer re-proves both standings at use.
+      parameters: [{ $ref: "#/components/parameters/IdempotencyKey" }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [principalMinor, interestBps, termDays]
+              additionalProperties: false
+              properties:
+                principalMinor:
+                  type: integer
+                  minimum: 1
+                  maximum: 5000000
+                interestBps:
+                  type: integer
+                  minimum: 0
+                  maximum: 2000
+                termDays:
+                  type: integer
+                  minimum: 7
+                  maximum: 365
+      responses:
+        "201": { description: Created; returns the loan id. }
+        "400": { description: Invalid body. }
+        "403": { description: KYC required, or adults only. }
+        "422": { description: Invalid principal, interest or term. }
+  /v1/lending/requests/open:
+    get:
+      summary: Browse open loan requests (AMD-LND-01)
+      description: >-
+        Unfunded requests, newest first — the funding surface. RLS limits
+        the read to requests in the open state.
+      responses:
+        "200": { description: Open requests. }
+  /v1/lending/requests/mine:
+    get:
+      summary: List my loan requests (AMD-LND-01)
+      description: >-
+        The requests the caller posted (as borrower), newest first. RLS
+        enforces it.
+      responses:
+        "200": { description: The caller's requests. }
+  /v1/lending/requests/{loanId}:
+    get:
+      summary: Read one loan (AMD-LND-01/06)
+      description: >-
+        Open requests are previewable; everything else is
+        party-or-moderator. Returns the loan, its repayments and the
+        append-only event stream, oldest first. A read outside the policy
+        answers 404 — loan existence is never leaked.
+      parameters:
+        - name: loanId
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        "200": { description: The loan, repayments and events. }
+        "404": { description: Unknown loan, or the caller may not read it. }
+  /v1/lending/requests/{loanId}/cancel:
+    post:
+      summary: Withdraw a loan request (AMD-LND-01)
+      description: >-
+        Borrower-only, unfunded requests only. No value was ever held —
+        a clean cancellation.
+      parameters:
+        - name: loanId
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+        - { $ref: "#/components/parameters/IdempotencyKey" }
+      responses:
+        "200": { description: Cancelled. }
+        "403": { description: The caller is not the borrower. }
+        "404": { description: Unknown loan. }
+        "409": { description: The request is not open. }
+  /v1/lending/requests/{loanId}/fund:
+    post:
+      summary: Fund a loan request (AMD-LND-02)
+      description: >-
+        Atomic: the lender's wallet hold is placed and released to the
+        borrower in one definer — a loan is never half-funded. The caller
+        must be KYC-verified and 18+; a member never funds their own
+        request; a block in either direction refuses. Settlement-gated.
+      parameters:
+        - name: loanId
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+        - { $ref: "#/components/parameters/IdempotencyKey" }
+      responses:
+        "201": { description: Funded; the loan is active. }
+        "403": { description: KYC required, or adults only. }
+        "404": { description: Unknown loan. }
+        "409": { description: Not open, self-funding, or blocked. }
+        "422": { description: Wallet unavailable or insufficient funds. }
+        "503": { description: Wallet rail disabled. }
+  /v1/lending/loans/mine:
+    get:
+      summary: List my loans (AMD-LND-01)
+      description: >-
+        The caller's funded loans — as borrower or as lender — newest
+        first. RLS enforces it.
+      responses:
+        "200": { description: The caller's loans. }
+  /v1/lending/loans/{loanId}/repay:
+    post:
+      summary: Repay a loan (AMD-LND-02)
+      description: >-
+        Borrower-only, one shot — principal + interest with truncating
+        integer bps maths: the amount displayed IS the amount the hold
+        moves. The hold IS the repayment; the loan stays active until
+        the lender confirms. Settlement-gated.
+      parameters:
+        - name: loanId
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+        - { $ref: "#/components/parameters/IdempotencyKey" }
+      responses:
+        "201": { description: Held; returns the repayment id. }
+        "403": { description: The caller is not the borrower, or KYC required. }
+        "404": { description: Unknown loan. }
+        "409": { description: Not active, or a repayment is already live. }
+        "422": { description: Wallet unavailable or insufficient funds. }
+        "503": { description: Wallet rail disabled. }
+  /v1/lending/loans/{loanId}/confirm:
+    post:
+      summary: Confirm a repayment (AMD-LND-02)
+      description: >-
+        Lender-only over a held repayment: the hold pays over and the
+        loan is repaid. Settlement-gated.
+      parameters:
+        - name: loanId
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+        - { $ref: "#/components/parameters/IdempotencyKey" }
+      responses:
+        "200": { description: Confirmed; the loan is repaid. }
+        "403": { description: The caller is not the lender. }
+        "404": { description: Unknown loan. }
+        "409": { description: Not active, or no held repayment. }
+        "503": { description: Wallet rail disabled. }
+  /v1/lending/loans/{loanId}/forgive:
+    post:
+      summary: Forgive a loan (AMD-LND-04)
+      description: >-
+        Lender-only over an active or defaulted loan — a one-way gift.
+        No value moves. A loan with a live repayment refuses: the held
+        value resolves first.
+      parameters:
+        - name: loanId
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+        - { $ref: "#/components/parameters/IdempotencyKey" }
+      responses:
+        "200": { description: Forgiven. }
+        "403": { description: The caller is not the lender. }
+        "404": { description: Unknown loan. }
+        "409": { description: Not active or defaulted, or a repayment is live. }
+  /v1/lending/repayments/{repaymentId}/dispute:
+    post:
+      summary: Dispute a repayment (AMD-LND-03)
+      description: >-
+        The borrower disputes their own held repayment — always
+        available, deliberately NOT settlement-gated. The hold stays
+        parked; moderation resolves.
+      parameters:
+        - name: repaymentId
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+        - { $ref: "#/components/parameters/IdempotencyKey" }
+      responses:
+        "200": { description: Disputed. }
+        "403": { description: The caller is not the borrower. }
+        "404": { description: Unknown repayment. }
+        "409": { description: The repayment is not held. }
+  /v1/moderation/lending/disputed:
+    get:
+      summary: Lending dispute queue (AMD-LND-03)
+      description: >-
+        Moderator-only. Disputed repayments with their loans, oldest
+        first — the same queue wallet_reconciliation counts.
+      responses:
+        "200": { description: Disputed repayments. }
+        "403": { description: Moderator role required. }
+  /v1/moderation/lending/repayments/{repaymentId}/resolve:
+    post:
+      summary: Resolve a lending dispute (AMD-LND-03)
+      description: >-
+        Moderator-only, settlement-gated. "refund" voids the hold back
+        to the borrower — the loan stays active and the borrower may
+        repay again; "release" pays the lender and the loan is repaid.
+        Audited.
+      parameters:
+        - name: repaymentId
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+        - { $ref: "#/components/parameters/IdempotencyKey" }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [decision]
+              additionalProperties: false
+              properties:
+                decision:
+                  type: string
+                  enum: [refund, release]
+      responses:
+        "200": { description: Resolved. }
+        "400": { description: Invalid decision. }
+        "403": { description: Moderator role required. }
+        "404": { description: Unknown repayment. }
+        "409": { description: The repayment is not disputed. }
+        "503": { description: Wallet rail disabled. }
   /v1/account/onboarding:
     get:
       summary: Consumer onboarding stepper (AMD-ONB-06)

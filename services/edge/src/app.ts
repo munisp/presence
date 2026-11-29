@@ -46,6 +46,7 @@ import { registerBarterRoutes } from "./routes/barter.js";
 import { registerServiceRoutes } from "./routes/services.js";
 import { registerSavingsRoutes } from "./routes/savings.js";
 import { registerEstateRoutes } from "./routes/estates.js";
+import { registerLendingRoutes } from "./routes/lending.js";
 import { registerWalletRailRoutes } from "./routes/walletRail.js";
 import { registerRoomRoutes } from "./routes/rooms.js";
 import { registerScanRoutes } from "./routes/scan.js";
@@ -243,6 +244,10 @@ export async function buildApp(ctx: EdgeContext) {
     // AMD-EST-01..06: estates — pay/collect/resolve move value inside
     // withSettlement; roster, passes, facilities and notices move none.
     registerEstateRoutes(authed, ctx);
+    // AMD-LND-01..06: lending — fund/repay/confirm/resolve move value
+    // inside withSettlement; requests, cancel, forgive and dispute move
+    // none.
+    registerLendingRoutes(authed, ctx);
     // AMD-ONB-01..06: stakeholder onboarding — applicant surface on plain
     // RLS, the decision surface under withModerator; no value moves.
     registerOnboardingRoutes(authed, ctx);

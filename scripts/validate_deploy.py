@@ -1673,6 +1673,35 @@ def main() -> int:
         and (ROOT / "tests" / "test_batch73.py").exists(),
     )
 
+    # ---------------------------------------------------- batch 74 --------
+    lnd_mig_path = ROOT / "db" / "migrations" / "0044_lending.sql"
+    lnd_mig_src = lnd_mig_path.read_text() if lnd_mig_path.exists() else ""
+    check(
+        "AMD-LND-01..06 lending: loans, repayment holds, disputes, forgiveness, clocks",
+        all(anchor in lnd_mig_src for anchor in (
+            "CREATE TABLE lending_loans (",
+            "CREATE TABLE lending_repayments (",
+            "CREATE OR REPLACE FUNCTION fund_loan(",
+            "CREATE OR REPLACE FUNCTION repay_loan(",
+            "CREATE OR REPLACE FUNCTION resolve_loan_repayment(",
+            "CREATE OR REPLACE FUNCTION forgive_loan(",
+            "'openLendingDisputes'",
+        )),
+    )
+    check(
+        "batch-74 migration rides both initdb mounts as 46",
+        "=db/migrations/0044_lending.sql" in k8s_readme_src
+        and "/docker-entrypoint-initdb.d/46_lending.sql:ro"
+        in compose_src,
+    )
+    check(
+        "batch-74 docs + tests: addendum AMD-LND, OpenAPI lending block, pytest mirror",
+        "AMD-LND-04" in (ROOT / "docs" / "spec" / "srs-addendum-001.md").read_text()
+        and "/v1/lending/requests:"
+        in (ROOT / "docs" / "api" / "openapi.yaml").read_text()
+        and (ROOT / "tests" / "test_batch74.py").exists(),
+    )
+
     print()
     if failures:
         print(f"{len(failures)} check(s) FAILED")

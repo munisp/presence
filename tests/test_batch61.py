@@ -437,7 +437,7 @@ def test_openapi_post_windows():
     # window, 36 -> 55 (batch 73 pins them separately); batch 74
     # re-bounds again: the 8 lending POSTs, 55 -> 63 (batch 74 pins
     # them separately).
-    assert len(re.findall(r"\n    post:", OPENAPI[esc:comps])) == 100
+    assert len(re.findall(r"\n    post:", OPENAPI[esc:comps])) == 108
 
 
 def test_every_service_openapi_post_declares_idempotency():

@@ -5107,6 +5107,557 @@ def main() -> int:
                    " WHERE state = 'pending'") == 0)
 
 
+    # ------------------------- phase 8s: health ---------------------------
+    # AMD-HEA-01..06: a privacy-hardened provider directory + appointment
+    # scheduling — the appointment IS the escrow (the full fee is the
+    # single milestone, composed atomically at booking), the booking
+    # carries NO free text (a timestamp only, AMD-VXT-03), KYC AND age
+    # are re-proved on BOTH sides at booking, the clinician confirms to
+    # stop the ghost clock, declining refunds inside the call,
+    # completing delegates to the escrow release, disputes inherit the
+    # AMD-ESC-01 four-eyes gate, and the clocks refund ghosted bookings
+    # and escalate stalled visits. 18+ AND KYC, default-ON.
+    hea1 = mkuser()  # clinician A — general practice, 500k, 30 min
+    hea6 = mkuser()  # clinician B — mental health, 1.5M (four-eyes)
+    hea7 = mkuser()  # clinician C — dermatology, 300k (deactivate)
+    hea2, hea3, hea5 = mkuser(), mkuser(), mkuser()  # patients
+    hea4 = mkuser()  # never gets a wallet
+    for u in (hea1, hea6, hea7, hea2, hea3, hea5):
+        wallets[u] = wallet_of(u)
+    FUNDED[hea2] = 3_000_000
+    FUNDED[hea3] = 100_000
+    FUNDED[hea5] = 2_000_000
+    fund(wallets[hea2], FUNDED[hea2], "rehearsal-fund-hea2-01")
+    fund(wallets[hea3], FUNDED[hea3], "rehearsal-fund-hea3-01")
+    fund(wallets[hea5], FUNDED[hea5], "rehearsal-fund-hea5-01")
+
+    # AMD-HEA-01: the create refusal battery — every bound is the
+    # definer's, and health is 18+ AND KYC (the catalogue row gates
+    # both, the definers re-prove both).
+    rows = q("SELECT outcome FROM create_health_provider"
+             " ('GP consultations', 'general_practice', 500000,"
+             " 30::smallint)")
+    r.check("hea_create_no_user", rows[0][0] == "forbidden", str(rows))
+    rows = q("SELECT outcome FROM create_health_provider"
+             " ('GP consultations', 'general_practice', 500000,"
+             " 30::smallint)", (), user=nk)
+    r.check("hea_create_kyc", rows[0][0] == "kyc_required", str(rows))
+    rows = q("SELECT outcome FROM create_health_provider"
+             " ('GP consultations', 'general_practice', 500000,"
+             " 30::smallint)", (), user=under)
+    r.check("hea_create_adult", rows[0][0] == "adult_required", str(rows))
+    rows = q("SELECT outcome FROM create_health_provider"
+             " ('', 'general_practice', 500000, 30::smallint)", (),
+             user=hea1)
+    r.check("hea_create_bad_headline",
+            rows[0][0] == "invalid_headline", str(rows))
+    rows = q("SELECT outcome FROM create_health_provider"
+             " ('X', 'brain_surgery', 500000, 30::smallint)", (),
+             user=hea1)
+    r.check("hea_create_bad_specialty",
+            rows[0][0] == "invalid_specialty", str(rows))
+    rows = q("SELECT outcome FROM create_health_provider"
+             " ('X', 'general_practice', 2000001, 30::smallint)", (),
+             user=hea1)
+    r.check("hea_create_bad_fee", rows[0][0] == "invalid_fee", str(rows))
+    rows = q("SELECT outcome FROM create_health_provider"
+             " ('X', 'general_practice', 500000, 10::smallint)", (),
+             user=hea1)
+    r.check("hea_create_bad_slot_minutes",
+            rows[0][0] == "invalid_slot_minutes", str(rows))
+    rows = q("SELECT outcome, provider_id FROM create_health_provider"
+             " ('GP consultations — same-day appointments',"
+             " 'general_practice', 500000, 30::smallint)", (), user=hea1)
+    r.check("hea_provider_a_created", rows[0][0] == "created", str(rows))
+    prv_a = str(rows[0][1])
+    rows = q("SELECT outcome FROM create_health_provider"
+             " ('Second listing', 'nutrition', 100000, 30::smallint)",
+             (), user=hea1)
+    r.check("hea_create_duplicate", rows[0][0] == "duplicate_listing",
+            str(rows))
+    r.check("hea_vertical_default_on",
+            scalar("SELECT vertical_enabled('health')", (),
+                   user=hea2) is True)
+
+    # The book refusal battery (AMD-HEA-02): the gate, KYC, age, the
+    # provider, the self-booking, the clinician's re-proved standing
+    # (KYC then age), the block, the slot window, the overlap, the
+    # live duplicate, the money, the wallet.
+    rows = q("SELECT outcome FROM book_appointment"
+             " (%s, now() + interval '2 hours')", (prv_a,), user=hea2)
+    r.check("hea_book_no_gate", rows[0][0] == "forbidden", str(rows))
+    rows = q("SELECT outcome FROM book_appointment"
+             " (%s, now() + interval '2 hours')", (prv_a,),
+             settlement="on")
+    r.check("hea_book_no_user", rows[0][0] == "forbidden", str(rows))
+    rows = q("SELECT outcome FROM book_appointment"
+             " (%s, now() + interval '2 hours')", (prv_a,), user=nk,
+             settlement="on")
+    r.check("hea_book_kyc", rows[0][0] == "kyc_required", str(rows))
+    rows = q("SELECT outcome FROM book_appointment"
+             " (%s, now() + interval '2 hours')", (prv_a,), user=under,
+             settlement="on")
+    r.check("hea_book_adult", rows[0][0] == "adult_required", str(rows))
+    rows = q("SELECT outcome FROM book_appointment"
+             " (%s, now() + interval '2 hours')",
+             (str(uuid.uuid4()),), user=hea2, settlement="on")
+    r.check("hea_book_unknown", rows[0][0] == "unknown_provider",
+            str(rows))
+    rows = q("SELECT outcome FROM book_appointment"
+             " (%s, now() + interval '2 hours')", (prv_a,), user=hea1,
+             settlement="on")
+    r.check("hea_book_self", rows[0][0] == "self_booking", str(rows))
+    # The clinician's standing is re-proved at booking time — a
+    # clinician whose KYC or age posture moved since listing cannot be
+    # booked.
+    conn.execute("SET session_replication_role = replica")
+    conn.execute("UPDATE users SET kyc_state = 'pending'"
+                 " WHERE user_id = %s", (hea1,))
+    conn.execute("SET session_replication_role = DEFAULT")
+    rows = q("SELECT outcome FROM book_appointment"
+             " (%s, now() + interval '2 hours')", (prv_a,), user=hea2,
+             settlement="on")
+    r.check("hea_book_clinician_kyc_reproved",
+            rows[0][0] == "kyc_required", str(rows))
+    conn.execute("SET session_replication_role = replica")
+    conn.execute("UPDATE users SET kyc_state = 'verified',"
+                 " birth_year = 2015 WHERE user_id = %s", (hea1,))
+    conn.execute("SET session_replication_role = DEFAULT")
+    rows = q("SELECT outcome FROM book_appointment"
+             " (%s, now() + interval '2 hours')", (prv_a,), user=hea2,
+             settlement="on")
+    r.check("hea_book_clinician_adult_reproved",
+            rows[0][0] == "adult_required", str(rows))
+    conn.execute("SET session_replication_role = replica")
+    conn.execute("UPDATE users SET birth_year = 1990"
+                 " WHERE user_id = %s", (hea1,))
+    conn.execute("SET session_replication_role = DEFAULT")
+    q("INSERT INTO blocks (blocker, blocked) VALUES (%s, %s)",
+      (hea5, hea1))
+    rows = q("SELECT outcome FROM book_appointment"
+             " (%s, now() + interval '2 hours')", (prv_a,), user=hea5,
+             settlement="on")
+    r.check("hea_book_blocked", rows[0][0] == "blocked", str(rows))
+    q("DELETE FROM blocks WHERE blocker = %s AND blocked = %s",
+      (hea5, hea1))
+    rows = q("SELECT outcome FROM book_appointment"
+             " (%s, now() - interval '1 hour')", (prv_a,), user=hea2,
+             settlement="on")
+    r.check("hea_book_past_slot", rows[0][0] == "invalid_slot", str(rows))
+    rows = q("SELECT outcome FROM book_appointment"
+             " (%s, now() + interval '31 days')", (prv_a,), user=hea2,
+             settlement="on")
+    r.check("hea_book_far_slot", rows[0][0] == "invalid_slot", str(rows))
+    rows = q("SELECT outcome, appointment_id FROM book_appointment"
+             " (%s, now() + interval '2 hours')", (prv_a,), user=hea2,
+             settlement="on")
+    r.check("hea_booked_a", rows[0][0] == "booked", str(rows))
+    appt_a = str(rows[0][1])
+    rows = q("SELECT outcome FROM book_appointment"
+             " (%s, now() + interval '2 hours 15 minutes')", (prv_a,),
+             user=hea5, settlement="on")
+    r.check("hea_book_slot_overlap",
+            rows[0][0] == "slot_unavailable", str(rows))
+    rows = q("SELECT outcome FROM book_appointment"
+             " (%s, now() + interval '4 hours')", (prv_a,), user=hea2,
+             settlement="on")
+    r.check("hea_book_duplicate", rows[0][0] == "duplicate_booking",
+            str(rows))
+    rows = q("SELECT outcome FROM book_appointment"
+             " (%s, now() + interval '4 hours')", (prv_a,), user=hea3,
+             settlement="on")
+    r.check("hea_book_insufficient",
+            rows[0][0] == "insufficient_funds", str(rows))
+    rows = q("SELECT outcome FROM book_appointment"
+             " (%s, now() + interval '4 hours')", (prv_a,), user=hea4,
+             settlement="on")
+    r.check("hea_book_wallet_unavailable",
+            rows[0][0] == "wallet_unavailable", str(rows))
+    # The composition: the appointment IS the escrow — one agreement,
+    # one milestone at the fee snapshot, parked not spent.
+    r.check("hea_appointment_is_the_escrow",
+            scalar("SELECT a.state FROM health_appointments a"
+                   " WHERE a.appointment_id = %s", (appt_a,))
+            == "requested"
+            and scalar("SELECT e.state FROM escrow_agreements e"
+                       " JOIN health_appointments a"
+                       "   ON a.escrow_id = e.escrow_id"
+                       " WHERE a.appointment_id = %s", (appt_a,))
+            == "active"
+            and scalar("SELECT count(*) FROM escrow_milestones m"
+                       " JOIN health_appointments a"
+                       "   ON a.escrow_id = m.escrow_id"
+                       " WHERE a.appointment_id = %s"
+                       "   AND m.amount_minor = 500000", (appt_a,)) == 1)
+    r.check("hea_book_parked_not_spent",
+            balance(wallets[hea2]) == 3_000_000,
+            str(balance(wallets[hea2])))
+
+    # The visit cadence (AMD-HEA-03): confirm (clinician only, no
+    # gate), complete (patient only, gated, delegates to the escrow
+    # release) — the single release completes both rows together.
+    out = scalar("SELECT complete_appointment(%s)", (appt_a,),
+                 user=hea2, settlement="on")
+    r.check("hea_complete_before_confirm", out == "illegal_state", out)
+    out = scalar("SELECT confirm_appointment(%s)", (appt_a,), user=hea2)
+    r.check("hea_confirm_clinician_only", out == "forbidden", out)
+    out = scalar("SELECT confirm_appointment(%s)", (appt_a,), user=hea1)
+    r.check("hea_confirmed_a", out == "confirmed", out)
+    out = scalar("SELECT confirm_appointment(%s)", (appt_a,), user=hea1)
+    r.check("hea_confirm_twice", out == "illegal_state", out)
+    out = scalar("SELECT complete_appointment(%s)", (appt_a,),
+                 user=hea1, settlement="on")
+    r.check("hea_complete_patient_only", out == "forbidden", out)
+    out = scalar("SELECT complete_appointment(%s)", (appt_a,), user=hea2)
+    r.check("hea_complete_no_gate", out == "forbidden", out)
+    out = scalar("SELECT complete_appointment(%s)", (appt_a,),
+                 user=hea2, settlement="on")
+    r.check("hea_completed_a", out == "completed", out)
+    r.check("hea_a_completion",
+            scalar("SELECT state FROM health_appointments"
+                   " WHERE appointment_id = %s", (appt_a,)) == "completed"
+            and scalar("SELECT e.state FROM escrow_agreements e"
+                       " JOIN health_appointments a"
+                       "   ON a.escrow_id = e.escrow_id"
+                       " WHERE a.appointment_id = %s", (appt_a,))
+            == "completed"
+            and scalar("SELECT count(*) FROM health_log"
+                       " WHERE appointment_id = %s"
+                       " AND to_state IN ('requested', 'confirmed',"
+                       " 'completed')", (appt_a,)) == 3)
+    r.check("hea_a_balances",
+            balance(wallets[hea1]) == 500_000
+            and balance(wallets[hea2]) == 2_500_000,
+            f"{balance(wallets[hea1])}/{balance(wallets[hea2])}")
+
+    # Declining refunds inside the one call (AMD-HEA-03): the escrow
+    # walks active -> disputed -> refunded, the money comes home.
+    rows = q("SELECT outcome, appointment_id FROM book_appointment"
+             " (%s, now() + interval '6 hours')", (prv_a,), user=hea2,
+             settlement="on")
+    r.check("hea_booked_b", rows[0][0] == "booked", str(rows))
+    appt_b = str(rows[0][1])
+    out = scalar("SELECT decline_appointment(%s)", (appt_b,),
+                 user=hea2, settlement="on")
+    r.check("hea_decline_clinician_only", out == "forbidden", out)
+    out = scalar("SELECT decline_appointment(%s)", (appt_b,), user=hea1)
+    r.check("hea_decline_no_gate", out == "forbidden", out)
+    out = scalar("SELECT decline_appointment(%s)", (appt_b,),
+                 user=hea1, settlement="on")
+    r.check("hea_declined_b", out == "declined", out)
+    r.check("hea_b_refund_conservation",
+            scalar("SELECT state FROM health_appointments"
+                   " WHERE appointment_id = %s", (appt_b,)) == "declined"
+            and scalar("SELECT e.state FROM escrow_agreements e"
+                       " JOIN health_appointments a"
+                       "   ON a.escrow_id = e.escrow_id"
+                       " WHERE a.appointment_id = %s", (appt_b,))
+            == "refunded"
+            and balance(wallets[hea2]) == 2_500_000,
+            str(balance(wallets[hea2])))
+
+    # Disputes stay available with the rail down (AMD-HEA-04); a
+    # moderated refund below the four-eyes floor resolves directly.
+    rows = q("SELECT outcome, appointment_id FROM book_appointment"
+             " (%s, now() + interval '8 hours')", (prv_a,), user=hea2,
+             settlement="on")
+    r.check("hea_booked_c", rows[0][0] == "booked", str(rows))
+    appt_c = str(rows[0][1])
+    out = scalar("SELECT dispute_appointment(%s)", (appt_c,), user=hea3)
+    r.check("hea_dispute_party_only", out == "forbidden", out)
+    out = scalar("SELECT dispute_appointment(%s)", (appt_c,), user=hea2)
+    r.check("hea_disputed_c_no_gate", out == "disputed", out)
+    out = scalar("SELECT resolve_appointment(%s, 'refund')", (appt_c,),
+                 user=hea1, settlement="on")
+    r.check("hea_resolve_moderator_only", out == "forbidden", out)
+    out = scalar("SELECT resolve_appointment(%s, 'refund')", (appt_c,),
+                 user=mod1, moderator="on")
+    r.check("hea_resolve_no_gate", out == "forbidden", out)
+    out = scalar("SELECT resolve_appointment(%s, 'redo')", (appt_c,),
+                 user=mod1, moderator="on", settlement="on")
+    r.check("hea_resolve_bad_decision", out == "invalid_decision", out)
+    out = scalar("SELECT resolve_appointment(%s, 'refund')", (appt_c,),
+                 user=mod1, moderator="on", settlement="on")
+    r.check("hea_c_refund_resolved", out == "resolved", out)
+    r.check("hea_c_refund_conservation",
+            scalar("SELECT state FROM health_appointments"
+                   " WHERE appointment_id = %s", (appt_c,)) == "cancelled"
+            and scalar("SELECT e.state FROM escrow_agreements e"
+                       " JOIN health_appointments a"
+                       "   ON a.escrow_id = e.escrow_id"
+                       " WHERE a.appointment_id = %s", (appt_c,))
+            == "refunded"
+            and balance(wallets[hea2]) == 2_500_000,
+            str(balance(wallets[hea2])))
+
+    # Above the four-eyes floor the release request is recorded, no
+    # value moves, the appointment stays disputed; the second
+    # moderator's approval resolves the appointment identically.
+    rows = q("SELECT outcome, provider_id FROM create_health_provider"
+             " ('Therapy — CBT and counselling', 'mental_health',"
+             " 1500000, 60::smallint)", (), user=hea6)
+    r.check("hea_provider_b_created", rows[0][0] == "created", str(rows))
+    prv_b = str(rows[0][1])
+    rows = q("SELECT outcome, appointment_id FROM book_appointment"
+             " (%s, now() + interval '2 hours')", (prv_b,), user=hea5,
+             settlement="on")
+    r.check("hea_booked_d", rows[0][0] == "booked", str(rows))
+    appt_d = str(rows[0][1])
+    out = scalar("SELECT dispute_appointment(%s)", (appt_d,), user=hea6)
+    r.check("hea_d_disputed_by_clinician", out == "disputed", out)
+    hea6_mid = balance(wallets[hea6])
+    out = scalar("SELECT resolve_appointment(%s, 'release')", (appt_d,),
+                 user=mod1, moderator="on", settlement="on")
+    r.check("hea_d_four_eyes_gate", out == "approval_required", out)
+    r.check("hea_d_no_value_on_gate",
+            balance(wallets[hea6]) == hea6_mid
+            and scalar("SELECT state FROM health_appointments"
+                       " WHERE appointment_id = %s", (appt_d,))
+            == "disputed")
+    appr_hea = scalar("SELECT ap.approval_id"
+                      "  FROM escrow_resolve_approvals ap"
+                      "  JOIN health_appointments a"
+                      "    ON a.escrow_id = ap.escrow_id"
+                      " WHERE a.appointment_id = %s"
+                      "   AND ap.state = 'pending'", (appt_d,))
+    r.check("hea_d_approval_recorded", appr_hea is not None)
+    out = scalar("SELECT approve_escrow_resolution(%s)", (appr_hea,),
+                 user=mod2, moderator="on", settlement="on")
+    r.check("hea_d_second_pair_resolves", out == "resolved", out)
+    r.check("hea_d_appointment_propagated",
+            scalar("SELECT state FROM health_appointments"
+                   " WHERE appointment_id = %s", (appt_d,))
+            == "completed"
+            and scalar("SELECT completed_at IS NOT NULL"
+                       " FROM health_appointments"
+                       " WHERE appointment_id = %s", (appt_d,)) is True
+            and balance(wallets[hea6]) == hea6_mid + 1_500_000)
+
+    # AMD-HEA-05: the expirer refuses to run with the rail down.
+    try:
+        scalar("SELECT expire_stale_appointments()")
+        r.check("hea_expire_requires_settlement", False, "no exception")
+    except Exception as exc:  # noqa: BLE001 — the expirer MUST raise
+        r.check("hea_expire_requires_settlement",
+                "AMD-HEA-05" in str(exc), str(exc)[:200])
+
+    # The ghost clock: a requested booking whose slot passes with no
+    # confirmation is declined by the clock and the escrow refunds.
+    rows = q("SELECT outcome, appointment_id FROM book_appointment"
+             " (%s, now() + interval '10 hours')", (prv_a,), user=hea2,
+             settlement="on")
+    r.check("hea_booked_e", rows[0][0] == "booked", str(rows))
+    appt_e = str(rows[0][1])
+    conn.execute("SET session_replication_role = replica")
+    conn.execute("UPDATE health_appointments"
+                 "   SET slot_start = now() - interval '1 hour'"
+                 " WHERE appointment_id = %s", (appt_e,))
+    conn.execute("SET session_replication_role = DEFAULT")
+    n = scalar("SELECT expire_stale_appointments()", (), settlement="on")
+    r.check("hea_ghost_expired", n == 1, str(n))
+    r.check("hea_ghost_refund_walks_legal_path",
+            scalar("SELECT state FROM health_appointments"
+                   " WHERE appointment_id = %s", (appt_e,)) == "declined"
+            and scalar("SELECT e.state FROM escrow_agreements e"
+                       " JOIN health_appointments a"
+                       "   ON a.escrow_id = e.escrow_id"
+                       " WHERE a.appointment_id = %s", (appt_e,))
+            == "refunded"
+            and balance(wallets[hea2]) == 2_500_000,
+            str(balance(wallets[hea2])))
+
+    # The stalled-visit escalation: a confirmed appointment 72 hours
+    # past its slot escalates to disputed — the escrow escalating with
+    # it — and surfaces in reconciliation; moderation refunds.
+    rows = q("SELECT outcome, appointment_id FROM book_appointment"
+             " (%s, now() + interval '12 hours')", (prv_a,), user=hea2,
+             settlement="on")
+    r.check("hea_booked_f", rows[0][0] == "booked", str(rows))
+    appt_f = str(rows[0][1])
+    out = scalar("SELECT confirm_appointment(%s)", (appt_f,), user=hea1)
+    r.check("hea_confirmed_f", out == "confirmed", out)
+    conn.execute("SET session_replication_role = replica")
+    conn.execute("UPDATE health_appointments"
+                 "   SET slot_start = now() - interval '73 hours'"
+                 " WHERE appointment_id = %s", (appt_f,))
+    conn.execute("SET session_replication_role = DEFAULT")
+    n = scalar("SELECT expire_stale_appointments()", (), settlement="on")
+    r.check("hea_stale_visit_escalates", n == 1, str(n))
+    r.check("hea_f_disputed_by_clock",
+            scalar("SELECT state FROM health_appointments"
+                   " WHERE appointment_id = %s", (appt_f,)) == "disputed"
+            and scalar("SELECT e.state FROM escrow_agreements e"
+                       " JOIN health_appointments a"
+                       "   ON a.escrow_id = e.escrow_id"
+                       " WHERE a.appointment_id = %s", (appt_f,))
+            == "disputed")
+    rec_hea = scalar("SELECT wallet_reconciliation()", (),
+                     user=mod1, moderator="on")
+    r.check("hea_recon_open_dispute",
+            rec_hea is not None
+            and rec_hea["openHealthDisputes"] == 1
+            and rec_hea["oldestHealthDisputeSeconds"] >= 0,
+            str(rec_hea)[:200])
+    out = scalar("SELECT resolve_appointment(%s, 'refund')", (appt_f,),
+                 user=mod1, moderator="on", settlement="on")
+    r.check("hea_f_refunded", out == "resolved", out)
+    r.check("hea_f_refund_conservation",
+            scalar("SELECT state FROM health_appointments"
+                   " WHERE appointment_id = %s", (appt_f,)) == "cancelled"
+            and balance(wallets[hea2]) == 2_500_000,
+            str(balance(wallets[hea2])))
+
+    # The guards hold (AMD-HEA-01/02/06); an illegal raw transition is
+    # refused even bypassing every definer.
+    try:
+        q("DELETE FROM health_log")
+        r.check("hea_log_guard", False, "no exception")
+    except Exception as exc:  # noqa: BLE001 — the guard MUST raise
+        r.check("hea_log_guard", "AMD-HEA-06" in str(exc),
+                str(exc)[:200])
+    try:
+        q("UPDATE health_providers SET fee_minor = 1"
+          " WHERE provider_id = %s", (prv_a,))
+        r.check("hea_provider_terms_immutable", False, "no exception")
+    except Exception as exc:  # noqa: BLE001 — the guard MUST raise
+        r.check("hea_provider_terms_immutable",
+                "AMD-HEA-01" in str(exc), str(exc)[:200])
+    try:
+        q("UPDATE health_appointments SET agreed_minor = 1"
+          " WHERE appointment_id = %s", (appt_a,))
+        r.check("hea_appointment_terms_immutable", False,
+                "no exception")
+    except Exception as exc:  # noqa: BLE001 — the guard MUST raise
+        r.check("hea_appointment_terms_immutable",
+                "AMD-HEA-02" in str(exc), str(exc)[:200])
+    rows = q("SELECT outcome, appointment_id FROM book_appointment"
+             " (%s, now() + interval '14 hours')", (prv_a,), user=hea2,
+             settlement="on")
+    r.check("hea_booked_h", rows[0][0] == "booked", str(rows))
+    appt_h = str(rows[0][1])
+    try:
+        q("UPDATE health_appointments SET state = 'completed'"
+          " WHERE appointment_id = %s", (appt_h,))
+        r.check("hea_transition_guard", False, "no exception")
+    except Exception as exc:  # noqa: BLE001 — the guard MUST raise
+        r.check("hea_transition_guard", "AMD-HEA-02" in str(exc),
+                str(exc)[:200])
+    out = scalar("SELECT decline_appointment(%s)", (appt_h,),
+                 user=hea1, settlement="on")
+    r.check("hea_h_declined", out == "declined", out)
+
+    # Deactivating stops new bookings but never strands a live one
+    # (AMD-HEA-01) — every escrowed booking runs on independent of
+    # the listing.
+    rows = q("SELECT outcome, provider_id FROM create_health_provider"
+             " ('Skin consultations', 'dermatology', 300000,"
+             " 30::smallint)", (), user=hea7)
+    r.check("hea_provider_c_created", rows[0][0] == "created", str(rows))
+    prv_c = str(rows[0][1])
+    rows = q("SELECT outcome, appointment_id FROM book_appointment"
+             " (%s, now() + interval '2 hours')", (prv_c,), user=hea5,
+             settlement="on")
+    r.check("hea_booked_g", rows[0][0] == "booked", str(rows))
+    appt_g = str(rows[0][1])
+    out = scalar("SELECT deactivate_health_provider(%s)", (prv_c,),
+                 user=hea2)
+    r.check("hea_deactivate_clinician_only", out == "forbidden", out)
+    out = scalar("SELECT deactivate_health_provider(%s)", (prv_c,),
+                 user=hea7)
+    r.check("hea_deactivated_c", out == "deactivated", out)
+    rows = q("SELECT outcome FROM book_appointment"
+             " (%s, now() + interval '5 hours')", (prv_c,), user=hea3,
+             settlement="on")
+    r.check("hea_book_inactive", rows[0][0] == "provider_inactive",
+            str(rows))
+    out = scalar("SELECT confirm_appointment(%s)", (appt_g,), user=hea7)
+    r.check("hea_g_confirmed_after_deactivate", out == "confirmed", out)
+    out = scalar("SELECT complete_appointment(%s)", (appt_g,),
+                 user=hea5, settlement="on")
+    r.check("hea_g_completed_after_deactivate", out == "completed", out)
+    r.check("hea_g_balances",
+            balance(wallets[hea7]) == 300_000
+            and balance(wallets[hea5]) == 200_000,
+            f"{balance(wallets[hea7])}/{balance(wallets[hea5])}")
+
+    # AMD-HEA-06: the health surface joins the DSAR export — booking
+    # metadata only; by design there is no health data to export
+    # (AMD-VXT-03: no appointment dict carries anything but the pinned
+    # metadata keys).
+    exp_hea = scalar("SELECT dsar_export(%s)", (hea1,), user=hea1)
+    r.check("hea_dsar_clinician",
+            exp_hea is not None and "health" in exp_hea
+            and any(e["role"] == "clinician"
+                    and e["specialty"] == "general_practice"
+                    and len(e["appointments"]) == 6
+                    for e in exp_hea["health"])
+            and all(k in exp_hea for k in (
+                "estates", "savings", "lending", "insurance", "events",
+                "jobs", "utilities", "investments", "education",
+                "whatsapp")),
+            str(exp_hea)[:200])
+    r.check("hea_dsar_no_free_text",
+            exp_hea is not None and all(
+                set(a) <= {"appointmentId", "patient", "agreedMinor",
+                           "slotStart", "slotMinutes", "state",
+                           "createdAt", "confirmedAt", "declinedAt",
+                           "disputedAt", "completedAt", "cancelledAt"}
+                for e in exp_hea["health"] for a in e["appointments"]),
+            str(exp_hea)[:200])
+    exp_hea2 = scalar("SELECT dsar_export(%s)", (hea2,), user=hea2)
+    r.check("hea_dsar_patient",
+            exp_hea2 is not None and "health" in exp_hea2
+            and any(e["role"] == "patient"
+                    and any(a["state"] == "completed"
+                            for a in e["appointments"])
+                    for e in exp_hea2["health"]),
+            str(exp_hea2)[:200])
+    rec_hea2 = scalar("SELECT wallet_reconciliation()", (),
+                      user=mod1, moderator="on")
+    r.check("hea_reconciliation_keys",
+            rec_hea2 is not None
+            and all(k in rec_hea2 for k in (
+                "openHealthDisputes", "oldestHealthDisputeSeconds",
+                "stuckHealthAppointments"))
+            and rec_hea2["openHealthDisputes"] == 0
+            and rec_hea2["stuckHealthAppointments"] == 0,
+            str(rec_hea2)[:200])
+
+    # AMD-VXT-01: `health` holds its catalogue row (sort 190) — an
+    # 18+, KYC-gated, default-ON row — and narrows like every
+    # default-ON row.
+    r.check("hea_vertical_catalogue_row",
+            scalar("SELECT sort_order FROM vertical_catalogue"
+                   " WHERE vertical = 'health'") == 190
+            and scalar("SELECT requires_kyc FROM vertical_catalogue"
+                       " WHERE vertical = 'health'") is True
+            and scalar("SELECT requires_adult FROM vertical_catalogue"
+                       " WHERE vertical = 'health'") is True
+            and scalar("SELECT default_enabled FROM vertical_catalogue"
+                       " WHERE vertical = 'health'") is True
+            and scalar("SELECT count(*) FROM vertical_catalogue") == 22)
+    out = scalar("SELECT set_user_verticals('{\"health\": false}'::jsonb,"
+                 " 'settings')", (), user=hea5)
+    r.check("hea_vertical_narrowed", out == "updated", out)
+    r.check("hea_vertical_narrowed_resolves_off",
+            scalar("SELECT vertical_enabled('health')", (),
+                   user=hea5) is False)
+    out = scalar("SELECT set_user_verticals('{\"health\": true}'::jsonb,"
+                 " 'settings')", (), user=hea5)
+    r.check("hea_vertical_restored", out == "updated", out)
+    r.check("hea_final_balances",
+            balance(wallets[hea1]) == 500_000
+            and balance(wallets[hea2]) == 2_500_000
+            and balance(wallets[hea3]) == 100_000
+            and balance(wallets[hea5]) == 200_000
+            and balance(wallets[hea6]) == 1_500_000
+            and balance(wallets[hea7]) == 300_000,
+            f"{balance(wallets[hea2])}")
+    r.check("hea_final_zero_pending_holds",
+            scalar("SELECT count(*) FROM wallet_holds"
+                   " WHERE state = 'pending'") == 0)
+
+
     # ------------------------- phase 9: reconciliation + guards + ledger ---
     rec = scalar("SELECT wallet_reconciliation()", (),
                  user=mod1, moderator="on")

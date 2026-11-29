@@ -7476,6 +7476,281 @@ paths:
         "404": { description: Unknown enrollment. }
         "409": { description: The enrollment is not disputed. }
         "503": { description: Wallet rail disabled. }
+  /v1/health/providers:
+    post:
+      summary: List as a clinician (AMD-HEA-01)
+      description: >-
+        Health: the caller lists as a clinician — a headline (1..120
+        characters, the only free text on the whole health surface),
+        a governed specialty (general_practice, mental_health,
+        sexual_health, dermatology, nutrition, physiotherapy, other),
+        a consultation fee (1..2,000,000 minor units NGN — a visit,
+        not a procedure) and a slot length (15..120 minutes). No
+        value moves — the caller must be KYC-verified AND 18+; the
+        definer re-proves both standings at use. One active listing
+        per clinician.
+      parameters: [{ $ref: "#/components/parameters/IdempotencyKey" }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [headline, specialty, feeMinor, slotMinutes]
+              additionalProperties: false
+              properties:
+                headline:
+                  type: string
+                  minLength: 1
+                  maxLength: 120
+                specialty:
+                  type: string
+                  enum: [general_practice, mental_health, sexual_health, dermatology, nutrition, physiotherapy, other]
+                feeMinor:
+                  type: integer
+                  minimum: 1
+                  maximum: 2000000
+                slotMinutes:
+                  type: integer
+                  minimum: 15
+                  maximum: 120
+      responses:
+        "201": { description: Created; returns the provider id. }
+        "400": { description: Invalid body. }
+        "403": { description: KYC or age required. }
+        "409": { description: The caller already holds an active listing. }
+        "422": { description: Invalid headline, specialty, fee or slot minutes. }
+  /v1/health/providers/active:
+    get:
+      summary: Browse the directory (AMD-HEA-01)
+      description: >-
+        Active provider listings, newest first — the directory
+        surface. RLS limits the read to listings in the active state.
+      responses:
+        "200": { description: Active providers. }
+  /v1/health/providers/mine:
+    get:
+      summary: List my provider listings (AMD-HEA-01)
+      description: >-
+        The listings the caller holds (as clinician), newest first.
+        RLS enforces it.
+      responses:
+        "200": { description: The caller's listings. }
+  /v1/health/providers/{providerId}:
+    get:
+      summary: Read one provider (AMD-HEA-01/06)
+      description: >-
+        Active listings are previewable; everything else is
+        party-or-moderator. Returns the listing, its appointments
+        (party-scoped by RLS) and the append-only log, oldest first.
+        A read outside the listing answers 404 — listing existence is
+        never leaked.
+      parameters:
+        - name: providerId
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        "200": { description: The listing, its appointments and the log. }
+        "404": { description: Unknown provider. }
+  /v1/health/providers/{providerId}/deactivate:
+    post:
+      summary: Deactivate a listing (AMD-HEA-01)
+      description: >-
+        The clinician stops taking new bookings; every live
+        appointment runs on independent of the listing. No value
+        moves.
+      parameters:
+        - name: providerId
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+        - { $ref: "#/components/parameters/IdempotencyKey" }
+      responses:
+        "200": { description: Deactivated. }
+        "403": { description: Not the clinician. }
+        "404": { description: Unknown provider. }
+        "409": { description: The listing is not active. }
+  /v1/health/providers/{providerId}/appointments:
+    post:
+      summary: Book a slot (AMD-HEA-02)
+      description: >-
+        Books a slot with the clinician — {slotStart} is the WHOLE
+        request: the booking carries no free text of any kind — no
+        reason, no symptoms, no notes (AMD-VXT-03). The FULL fee
+        moves into an AMD-INN-03 single-milestone escrow inside the
+        booking call (the escrow IS the appointment). The slot must
+        be one hour to thirty days ahead and must not overlap the
+        clinician's live appointments; at most one live booking per
+        patient per provider. Settlement-gated; KYC and age re-proved
+        on BOTH sides.
+      parameters:
+        - name: providerId
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+        - { $ref: "#/components/parameters/IdempotencyKey" }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [slotStart]
+              additionalProperties: false
+              properties:
+                slotStart:
+                  type: string
+                  format: date-time
+      responses:
+        "201": { description: Booked; returns the appointment id. }
+        "400": { description: Invalid body. }
+        "403": { description: KYC or age required, or the gate is off. }
+        "404": { description: Unknown provider. }
+        "409": { description: Listing inactive, self-booking, blocked, slot taken or duplicate booking. }
+        "422": { description: Invalid slot or wallet refusal. }
+        "503": { description: Wallet rail disabled. }
+  /v1/health/appointments/mine:
+    get:
+      summary: List my appointments (AMD-HEA-02/06)
+      description: >-
+        The caller's appointments in either role — patient or
+        clinician — newest first. RLS enforces it.
+      responses:
+        "200": { description: The caller's appointments. }
+  /v1/health/appointments/{appointmentId}:
+    get:
+      summary: Read one appointment (AMD-HEA-02/06)
+      description: >-
+        Party-or-moderator only. Returns the appointment and its
+        append-only log, oldest first. A read outside the appointment
+        answers 404 — appointment existence is never leaked.
+      parameters:
+        - name: appointmentId
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        "200": { description: The appointment and its log. }
+        "404": { description: Unknown appointment. }
+  /v1/health/appointments/{appointmentId}/confirm:
+    post:
+      summary: Confirm a booking (AMD-HEA-03)
+      description: >-
+        The clinician accepts a requested booking; confirming stops
+        the ghost clock. No value moves.
+      parameters:
+        - name: appointmentId
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+        - { $ref: "#/components/parameters/IdempotencyKey" }
+      responses:
+        "200": { description: Confirmed. }
+        "403": { description: Not the clinician. }
+        "404": { description: Unknown appointment. }
+        "409": { description: The appointment is not requested. }
+  /v1/health/appointments/{appointmentId}/decline:
+    post:
+      summary: Decline a booking (AMD-HEA-03)
+      description: >-
+        The clinician declines a requested booking; the escrow walks
+        active → disputed → refunded inside the call — the money
+        always comes home. Settlement-gated.
+      parameters:
+        - name: appointmentId
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+        - { $ref: "#/components/parameters/IdempotencyKey" }
+      responses:
+        "200": { description: Declined and refunded. }
+        "403": { description: Not the clinician, or the gate is off. }
+        "404": { description: Unknown appointment. }
+        "409": { description: The appointment is not requested. }
+        "503": { description: Wallet rail disabled. }
+  /v1/health/appointments/{appointmentId}/complete:
+    post:
+      summary: Complete an appointment (AMD-HEA-03)
+      description: >-
+        The patient confirms the visit happened; the single release
+        completes the escrow and the appointment together — the
+        clinician is paid in full. Settlement-gated.
+      parameters:
+        - name: appointmentId
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+        - { $ref: "#/components/parameters/IdempotencyKey" }
+      responses:
+        "200": { description: Completed. }
+        "403": { description: Not the patient, or the gate is off. }
+        "404": { description: Unknown appointment. }
+        "409": { description: The appointment is not confirmed. }
+        "503": { description: Wallet rail disabled. }
+  /v1/health/appointments/{appointmentId}/dispute:
+    post:
+      summary: Dispute an appointment (AMD-HEA-04)
+      description: >-
+        Either party disputes a live (requested or confirmed)
+        appointment; the escrow freezes until moderation resolves.
+        Always available — never settlement-gated.
+      parameters:
+        - name: appointmentId
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+        - { $ref: "#/components/parameters/IdempotencyKey" }
+      responses:
+        "200": { description: Disputed. }
+        "403": { description: Not a party. }
+        "404": { description: Unknown appointment. }
+        "409": { description: The appointment is not live. }
+  /v1/moderation/health/disputed:
+    get:
+      summary: The health dispute queue (AMD-HEA-04/06)
+      description: >-
+        Moderator-only. Disputed appointments, oldest first — the
+        same queue wallet_reconciliation counts.
+      responses:
+        "200": { description: Disputed appointments. }
+        "403": { description: Moderator role required. }
+  /v1/moderation/health/appointments/{appointmentId}/resolve:
+    post:
+      summary: Resolve an appointment dispute (AMD-HEA-04)
+      description: >-
+        Moderator-only, settlement-gated. "refund" cancels and
+        returns the fee to the patient; "release" completes the
+        appointment to the clinician. Above 1,000,000 minor of
+        remaining value the AMD-ESC-01 four-eyes gate records the
+        request and answers 202 — a second moderator approves.
+        Audited.
+      parameters:
+        - name: appointmentId
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+        - { $ref: "#/components/parameters/IdempotencyKey" }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [decision]
+              additionalProperties: false
+              properties:
+                decision:
+                  type: string
+                  enum: [refund, release]
+      responses:
+        "200": { description: Resolved. }
+        "202": { description: Approval required — a second moderator must approve. }
+        "400": { description: Invalid decision. }
+        "403": { description: Moderator role required. }
+        "404": { description: Unknown appointment. }
+        "409": { description: The appointment is not disputed. }
+        "503": { description: Wallet rail disabled. }
   /v1/account/onboarding:
     get:
       summary: Consumer onboarding stepper (AMD-ONB-06)

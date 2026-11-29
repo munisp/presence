@@ -494,15 +494,15 @@ def test_openapi_post_windows():
     comps = OPENAPI.index("components:")
     assert len(re.findall(r"\n    post:", OPENAPI[bond:dating])) == 18
     assert len(re.findall(r"\n    post:", OPENAPI[dating:esc])) == 10
-    assert len(re.findall(r"\n    post:", OPENAPI[esc:comps])) == 100
+    assert len(re.findall(r"\n    post:", OPENAPI[esc:comps])) == 108
 
 
 def test_every_education_openapi_post_declares_idempotency():
     # The education block lands between the batch-79 investments block
-    # and the batch-62 onboarding paths; the window ends at the first
-    # onboarding path.
+    # and the batch-81 health block (batch 81 pins the health POSTs
+    # separately); the window ends at the first health path.
     start = OPENAPI.index("  /v1/education/courses:")
-    section = OPENAPI[start:OPENAPI.index("  /v1/account/onboarding:",
+    section = OPENAPI[start:OPENAPI.index("  /v1/health/providers:",
                                           start)]
     posts = [m.start() for m in re.finditer(r"\n    post:", section)]
     # create, close, enroll, start, confirm, dispute, resolve

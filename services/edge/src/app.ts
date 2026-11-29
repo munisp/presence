@@ -53,6 +53,7 @@ import { registerJobsRoutes } from "./routes/jobs.js";
 import { registerUtilitiesRoutes } from "./routes/utilities.js";
 import { registerInvestmentsRoutes } from "./routes/investments.js";
 import { registerEducationRoutes } from "./routes/education.js";
+import { registerHealthRoutes } from "./routes/health.js";
 import { registerWalletRailRoutes } from "./routes/walletRail.js";
 import { registerRoomRoutes } from "./routes/rooms.js";
 import { registerScanRoutes } from "./routes/scan.js";
@@ -279,6 +280,12 @@ export async function buildApp(ctx: EdgeContext) {
     // inside withSettlement; the catalogue, close, start and dispute
     // move none; the escrow engine holds every kobo (AMD-INN-03).
     registerEducationRoutes(authed, ctx);
+    // AMD-HEA-01..06: health — book/decline/complete/resolve move value
+    // inside withSettlement; the directory, confirm and dispute move
+    // none; privacy-hardened by schema — a booking is a timestamp, no
+    // free text (AMD-VXT-03); the book definer re-proves KYC and age
+    // on BOTH sides.
+    registerHealthRoutes(authed, ctx);
     // AMD-ONB-01..06: stakeholder onboarding — applicant surface on plain
     // RLS, the decision surface under withModerator; no value moves.
     registerOnboardingRoutes(authed, ctx);

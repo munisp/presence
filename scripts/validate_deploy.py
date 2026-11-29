@@ -1882,6 +1882,37 @@ def main() -> int:
         and (ROOT / "tests" / "test_batch80.py").exists(),
     )
 
+    # ---------------------------------------------------- batch 81 --------
+    hea_mig_path = ROOT / "db" / "migrations" / "0051_health.sql"
+    hea_mig_src = hea_mig_path.read_text() if hea_mig_path.exists() else ""
+    check(
+        "AMD-HEA-01..06 health: provider directory, appointment-as-escrow, cadence, clocks",
+        all(anchor in hea_mig_src for anchor in (
+            "CREATE TABLE health_providers (",
+            "CREATE TABLE health_appointments (",
+            "CREATE TABLE health_log (",
+            "CREATE OR REPLACE FUNCTION create_health_provider(",
+            "CREATE OR REPLACE FUNCTION book_appointment(",
+            "CREATE OR REPLACE FUNCTION complete_appointment(",
+            "CREATE OR REPLACE FUNCTION resolve_appointment(",
+            "CREATE OR REPLACE FUNCTION expire_stale_appointments(",
+            "'openHealthDisputes'",
+        )),
+    )
+    check(
+        "batch-81 migration rides both initdb mounts as 53",
+        "=db/migrations/0051_health.sql" in k8s_readme_src
+        and "/docker-entrypoint-initdb.d/53_health.sql:ro"
+        in compose_src,
+    )
+    check(
+        "batch-81 docs + tests: addendum AMD-HEA, OpenAPI health block, pytest mirror",
+        "AMD-HEA-04" in (ROOT / "docs" / "spec" / "srs-addendum-001.md").read_text()
+        and "/v1/health/providers:"
+        in (ROOT / "docs" / "api" / "openapi.yaml").read_text()
+        and (ROOT / "tests" / "test_batch81.py").exists(),
+    )
+
     print()
     if failures:
         print(f"{len(failures)} check(s) FAILED")

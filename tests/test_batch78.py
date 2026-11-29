@@ -433,15 +433,15 @@ def test_openapi_post_windows():
     comps = OPENAPI.index("components:")
     assert len(re.findall(r"\n    post:", OPENAPI[bond:dating])) == 18
     assert len(re.findall(r"\n    post:", OPENAPI[dating:esc])) == 10
-    assert len(re.findall(r"\n    post:", OPENAPI[esc:comps])) == 89
+    assert len(re.findall(r"\n    post:", OPENAPI[esc:comps])) == 93
 
 
 def test_every_utilities_openapi_post_declares_idempotency():
     # The utilities block lands between the batch-77 jobs block and the
-    # batch-62 onboarding paths; the window ends at the first
-    # onboarding path.
+    # batch-79 investments block; the window ends at the first
+    # investments path.
     start = OPENAPI.index("  /v1/utilities/billers:")
-    section = OPENAPI[start:OPENAPI.index("  /v1/account/onboarding:",
+    section = OPENAPI[start:OPENAPI.index("  /v1/investments/products:",
                                           start)]
     posts = [m.start() for m in re.finditer(r"\n    post:", section)]
     # pay, cancel, settle, reverse

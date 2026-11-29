@@ -513,7 +513,7 @@ def test_openapi_post_windows():
     comps = OPENAPI.index("components:")
     assert len(re.findall(r"\n    post:", OPENAPI[bond:dating])) == 18
     assert len(re.findall(r"\n    post:", OPENAPI[dating:esc])) == 10
-    assert len(re.findall(r"\n    post:", OPENAPI[esc:comps])) == 89
+    assert len(re.findall(r"\n    post:", OPENAPI[esc:comps])) == 93
 
 
 def test_every_lending_openapi_post_declares_idempotency():

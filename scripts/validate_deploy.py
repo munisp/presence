@@ -1821,6 +1821,36 @@ def main() -> int:
         and (ROOT / "tests" / "test_batch78.py").exists(),
     )
 
+    # ---------------------------------------------------- batch 79 --------
+    inv_mig_path = ROOT / "db" / "migrations" / "0049_investments.sql"
+    inv_mig_src = inv_mig_path.read_text() if inv_mig_path.exists() else ""
+    check(
+        "AMD-INV-01..06 investments: product catalogue, hold-at-subscribe, two-queue sweep, reversal",
+        all(anchor in inv_mig_src for anchor in (
+            "CREATE TABLE investment_products (",
+            "CREATE TABLE investment_positions (",
+            "CREATE TABLE investment_log (",
+            "CREATE OR REPLACE FUNCTION subscribe_investment(",
+            "CREATE OR REPLACE FUNCTION settle_investments(",
+            "CREATE OR REPLACE FUNCTION cancel_investment(",
+            "CREATE OR REPLACE FUNCTION reverse_investment(",
+            "'pendingInvestments'",
+        )),
+    )
+    check(
+        "batch-79 migration rides both initdb mounts as 51",
+        "=db/migrations/0049_investments.sql" in k8s_readme_src
+        and "/docker-entrypoint-initdb.d/51_investments.sql:ro"
+        in compose_src,
+    )
+    check(
+        "batch-79 docs + tests: addendum AMD-INV, OpenAPI investments block, pytest mirror",
+        "AMD-INV-04" in (ROOT / "docs" / "spec" / "srs-addendum-001.md").read_text()
+        and "/v1/investments/products:"
+        in (ROOT / "docs" / "api" / "openapi.yaml").read_text()
+        and (ROOT / "tests" / "test_batch79.py").exists(),
+    )
+
     print()
     if failures:
         print(f"{len(failures)} check(s) FAILED")

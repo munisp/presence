@@ -51,6 +51,7 @@ import { registerInsuranceRoutes } from "./routes/insurance.js";
 import { registerEventsRoutes } from "./routes/events.js";
 import { registerJobsRoutes } from "./routes/jobs.js";
 import { registerUtilitiesRoutes } from "./routes/utilities.js";
+import { registerInvestmentsRoutes } from "./routes/investments.js";
 import { registerWalletRailRoutes } from "./routes/walletRail.js";
 import { registerRoomRoutes } from "./routes/rooms.js";
 import { registerScanRoutes } from "./routes/scan.js";
@@ -268,6 +269,11 @@ export async function buildApp(ctx: EdgeContext) {
     // move value inside withSettlement; the directory and the reads
     // move none.
     registerUtilitiesRoutes(authed, ctx);
+    // AMD-INV-01..06: investments — subscribe/cancel/settle/reverse move
+    // value inside withSettlement; the catalogue and the reads move
+    // none; the subscribe definer re-proves KYC, age and the default-OFF
+    // opt-in.
+    registerInvestmentsRoutes(authed, ctx);
     // AMD-ONB-01..06: stakeholder onboarding — applicant surface on plain
     // RLS, the decision surface under withModerator; no value moves.
     registerOnboardingRoutes(authed, ctx);

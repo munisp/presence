@@ -4293,6 +4293,346 @@ def main() -> int:
             scalar("SELECT count(*) FROM wallet_holds"
                    " WHERE state = 'pending'") == 0)
 
+    # ------------------------- phase 8q: investments -------------------
+    # AMD-INV-01..06: member -> product subscription over a wallet hold
+    # — the first default-OFF vertical: the platform-managed product
+    # catalogue with its own settlement wallets (kind 'product', owner
+    # NULL), the hold-at-subscribe purchase re-proving KYC, age and the
+    # explicit opt-in, the two-queue deterministic settlement sweep
+    # (confirmation then maturity) with its two failure modes and full
+    # refunds, the pinned payout with no partial payouts, the investor
+    # cancellation while held, the moderated paid-position reversal and
+    # the 24-hour confirmation-timeout clock.
+    inv1, inv2, inv3 = mkuser(), mkuser(), mkuser()
+    inv4 = mkuser()  # never gets a wallet
+    for u in (inv1, inv2, inv3):
+        wallets[u] = wallet_of(u)
+    FUNDED[inv1] = 3_000_000
+    FUNDED[inv3] = 300_000
+    fund(wallets[inv1], FUNDED[inv1], "rehearsal-fund-inv1-01")
+    fund(wallets[inv3], FUNDED[inv3], "rehearsal-fund-inv3-01")
+
+    # The seeded catalogue and its settlement accounts (AMD-INV-01).
+    r.check("inv_directory_seeded",
+            scalar("SELECT count(*) FROM investment_products") == 4)
+    r.check("inv_wallets_seeded",
+            scalar("SELECT count(*) FROM wallets"
+                   " WHERE kind = 'product'") == 4)
+
+    # Refusals the subscribe definer owns: no caller, no gate, KYC,
+    # adult, and — the first default-OFF vertical — the explicit
+    # opt-in, re-proved at use.
+    rows = q("SELECT outcome FROM subscribe_investment"
+             " ('mmf-naira', 100000)")
+    r.check("inv_sub_no_user", rows[0][0] == "forbidden", str(rows))
+    rows = q("SELECT outcome FROM subscribe_investment"
+             " ('mmf-naira', 100000)", (), user=inv1)
+    r.check("inv_sub_no_gate", rows[0][0] == "forbidden", str(rows))
+    rows = q("SELECT outcome FROM subscribe_investment"
+             " ('mmf-naira', 100000)", (), user=nk, settlement="on")
+    r.check("inv_sub_kyc", rows[0][0] == "kyc_required", str(rows))
+    rows = q("SELECT outcome FROM subscribe_investment"
+             " ('mmf-naira', 100000)", (), user=under, settlement="on")
+    r.check("inv_sub_adult", rows[0][0] == "adult_required", str(rows))
+    rows = q("SELECT outcome FROM subscribe_investment"
+             " ('mmf-naira', 100000)", (), user=inv1, settlement="on")
+    r.check("inv_sub_opt_in", rows[0][0] == "opt_in_required", str(rows))
+    r.check("inv_vertical_default_off",
+            scalar("SELECT vertical_enabled('investments')", (),
+                   user=inv1) is False)
+    # An underage member cannot even switch the vertical on.
+    rows = q("SELECT set_user_verticals"
+             " ('{\"investments\": true}'::jsonb, 'settings')", (),
+             user=under)
+    r.check("inv_opt_in_underage", rows[0][0] == "underage", str(rows))
+    for u, tag in ((inv1, "inv1"), (inv2, "inv2"), (inv3, "inv3"),
+                   (inv4, "inv4")):
+        rows = q("SELECT set_user_verticals"
+                 " ('{\"investments\": true}'::jsonb, 'settings')", (),
+                 user=u)
+        r.check(f"inv_opt_in_{tag}", rows[0][0] == "updated", str(rows))
+    r.check("inv_vertical_on_after_opt_in",
+            scalar("SELECT vertical_enabled('investments')", (),
+                   user=inv1) is True)
+    rows = q("SELECT outcome FROM subscribe_investment"
+             " ('no-such-product', 100000)", (), user=inv1,
+             settlement="on")
+    r.check("inv_sub_unknown_product",
+            rows[0][0] == "unknown_product", str(rows))
+    rows = q("SELECT outcome FROM subscribe_investment"
+             " ('mmf-naira', 50000)", (), user=inv1, settlement="on")
+    r.check("inv_sub_below_min",
+            rows[0][0] == "invalid_amount", str(rows))
+    rows = q("SELECT outcome FROM subscribe_investment"
+             " ('agri-cycle', 5000001)", (), user=inv1, settlement="on")
+    r.check("inv_sub_above_max",
+            rows[0][0] == "invalid_amount", str(rows))
+    rows = q("SELECT outcome FROM subscribe_investment"
+             " ('mmf-naira', 100000)", (), user=inv4, settlement="on")
+    r.check("inv_sub_wallet_unavailable",
+            rows[0][0] == "wallet_unavailable", str(rows))
+    rows = q("SELECT outcome FROM subscribe_investment"
+             " ('mmf-naira', 100000)", (), user=inv2, settlement="on")
+    r.check("inv_sub_insufficient",
+            rows[0][0] == "insufficient_funds", str(rows))
+
+    # Flow A: subscribe -> settle -> active -> mature -> top-up -> paid
+    # -> reverse. The hold parks on the INVESTOR's wallet at subscribe
+    # time; the sweep pins the payout and the maturity date; the payout
+    # waits for the product wallet to cover it — no partial payouts.
+    rows = q("SELECT outcome, position_id FROM subscribe_investment"
+             " ('mmf-naira', 500000)", (), user=inv1, settlement="on")
+    r.check("inv_created_a", rows[0][0] == "held", str(rows))
+    pos_a = str(rows[0][1])
+    r.check("inv_hold_pending",
+            scalar("SELECT h.state FROM wallet_holds h"
+                   " JOIN investment_positions p ON p.hold_id = h.hold_id"
+                   " WHERE p.position_id = %s", (pos_a,)) == "pending")
+    r.check("inv_balance_parked",
+            balance(wallets[inv1]) == 3_000_000,
+            str(balance(wallets[inv1])))
+    r.check("inv_log_created",
+            scalar("SELECT count(*) FROM investment_log"
+                   " WHERE position_id = %s AND to_state = 'held'",
+                   (pos_a,)) == 1)
+    try:
+        q("SELECT settle_investments()")
+        r.check("inv_settle_raise", False, "no exception")
+    except Exception as exc:  # noqa: BLE001 — the definer MUST raise
+        r.check("inv_settle_raise", "AMD-INV-04" in str(exc),
+                str(exc)[:200])
+    r.check("inv_settle_moved",
+            scalar("SELECT settle_investments()", (),
+                   settlement="on") == 1)
+    row_a = q("SELECT state, payout_minor,"
+              " maturity_at::date - active_at::date"
+              " FROM investment_positions WHERE position_id = %s",
+              (pos_a,))[0]
+    r.check("inv_a_active", row_a[0] == "active", str(row_a))
+    r.check("inv_a_payout_pinned", row_a[1] == 522_500, str(row_a[1]))
+    r.check("inv_a_term", row_a[2] == 90, str(row_a[2]))
+    r.check("inv_a_balances",
+            balance(wallets[inv1]) == 2_500_000
+            and balance("00000000-0000-0000-0000-00000000c101")
+                == 500_000,
+            f"{balance(wallets[inv1])}")
+    r.check("inv_settle_idempotent",
+            scalar("SELECT settle_investments()", (),
+                   settlement="on") == 0)
+    # Maturity with a short product wallet: the position STAYS ACTIVE.
+    conn.execute("SET session_replication_role = replica")
+    conn.execute("UPDATE investment_positions"
+                 " SET maturity_at = now() - interval '1 day'"
+                 " WHERE position_id = %s", (pos_a,))
+    conn.execute("SET session_replication_role = DEFAULT")
+    rec_inv = scalar("SELECT wallet_reconciliation()", (),
+                     user=mod1, moderator="on")
+    r.check("inv_recon_matured_unpaid",
+            rec_inv is not None
+            and rec_inv["maturedUnpaidPositions"] == 1
+            and rec_inv["oldestMaturedUnpaidSeconds"] > 0,
+            str(rec_inv)[:200])
+    r.check("inv_sweep_short_pays_nothing",
+            scalar("SELECT settle_investments()", (),
+                   settlement="on") == 0)
+    r.check("inv_a_still_active",
+            scalar("SELECT state FROM investment_positions"
+                   " WHERE position_id = %s", (pos_a,)) == "active")
+    FUNDED["product-c101"] = 100_000
+    fund("00000000-0000-0000-0000-00000000c101", 100_000,
+         "rehearsal-topup-c101-01")
+    r.check("inv_sweep_pays",
+            scalar("SELECT settle_investments()", (),
+                   settlement="on") == 1)
+    row_a = q("SELECT state, receipt_ref FROM investment_positions"
+              " WHERE position_id = %s", (pos_a,))[0]
+    r.check("inv_a_paid", row_a[0] == "paid", str(row_a))
+    r.check("inv_a_receipt",
+            row_a[1] is not None and re.fullmatch(r"INV-[0-9A-F]{12}",
+                                                  row_a[1]) is not None,
+            str(row_a[1]))
+    r.check("inv_a_balances_paid",
+            balance(wallets[inv1]) == 3_022_500
+            and balance("00000000-0000-0000-0000-00000000c101")
+                == 77_500,
+            f"{balance(wallets[inv1])}")
+    rows = q("SELECT reverse_investment(%s)", (pos_a,),
+             user=inv1, settlement="on")
+    r.check("inv_reverse_not_mod", rows[0][0] == "forbidden", str(rows))
+    rows = q("SELECT reverse_investment(%s)", (pos_a,), user=mod1,
+             moderator="on")
+    r.check("inv_reverse_no_gate", rows[0][0] == "forbidden", str(rows))
+    rows = q("SELECT reverse_investment(%s)", (pos_a,), user=mod1,
+             moderator="on", settlement="on")
+    r.check("inv_reversed", rows[0][0] == "reversed", str(rows))
+    r.check("inv_a_balances_back",
+            balance(wallets[inv1]) == 2_500_000
+            and balance("00000000-0000-0000-0000-00000000c101")
+                == 600_000,
+            f"{balance(wallets[inv1])}")
+    rows = q("SELECT reverse_investment(%s)", (pos_a,), user=mod1,
+             moderator="on", settlement="on")
+    r.check("inv_reverse_twice", rows[0][0] == "illegal_state", str(rows))
+    # held, active, paid, reversed.
+    r.check("inv_a_log",
+            scalar("SELECT count(*) FROM investment_log"
+                   " WHERE position_id = %s", (pos_a,)) == 4)
+
+    # Flow B: a cancellation voids the hold — nothing ever moved.
+    rows = q("SELECT outcome, position_id FROM subscribe_investment"
+             " ('agri-cycle', 250000)", (), user=inv1, settlement="on")
+    r.check("inv_created_b", rows[0][0] == "held", str(rows))
+    pos_b = str(rows[0][1])
+    rows = q("SELECT cancel_investment(%s)", (pos_b,),
+             user=inv3, settlement="on")
+    r.check("inv_cancel_not_investor",
+            rows[0][0] == "forbidden", str(rows))
+    rows = q("SELECT cancel_investment(%s)", (pos_b,), user=inv1)
+    r.check("inv_cancel_no_gate", rows[0][0] == "forbidden", str(rows))
+    rows = q("SELECT cancel_investment(%s)", (pos_b,),
+             user=inv1, settlement="on")
+    r.check("inv_cancelled_b", rows[0][0] == "cancelled", str(rows))
+    r.check("inv_b_refunded",
+            balance(wallets[inv1]) == 2_500_000
+            and scalar("SELECT h.state FROM wallet_holds h"
+                       " JOIN investment_positions p"
+                       "   ON p.hold_id = h.hold_id"
+                       " WHERE p.position_id = %s", (pos_b,)) == "voided")
+    rows = q("SELECT cancel_investment(%s)", (pos_b,),
+             user=inv1, settlement="on")
+    r.check("inv_cancel_twice", rows[0][0] == "illegal_state", str(rows))
+    # No early exit: an active position is locked to maturity.
+    r.check("inv_cancel_active_illegal",
+            scalar("SELECT cancel_investment(%s)", (pos_a,),
+                   user=inv1, settlement="on") == "illegal_state")
+
+    # Flow C: the product goes dark between subscribe and settle — a
+    # full refund, and the subscribe definer refuses the inactive
+    # product too.
+    rows = q("SELECT outcome, position_id FROM subscribe_investment"
+             " ('treasury-note', 500000)", (), user=inv1,
+             settlement="on")
+    r.check("inv_created_c", rows[0][0] == "held", str(rows))
+    pos_c = str(rows[0][1])
+    q("UPDATE investment_products SET active = false"
+      " WHERE slug = 'treasury-note'")
+    rows = q("SELECT outcome FROM subscribe_investment"
+             " ('treasury-note', 500000)", (), user=inv1,
+             settlement="on")
+    r.check("inv_sub_inactive",
+            rows[0][0] == "product_inactive", str(rows))
+    r.check("inv_sweep_c",
+            scalar("SELECT settle_investments()", (),
+                   settlement="on") == 1)
+    r.check("inv_c_failed",
+            scalar("SELECT state || '/' || failure_reason"
+                   " FROM investment_positions WHERE position_id = %s",
+                   (pos_c,)) == "failed/product_inactive")
+    r.check("inv_c_refunded", balance(wallets[inv1]) == 2_500_000,
+            str(balance(wallets[inv1])))
+
+    # Flow D: the 24-hour confirmation timeout — a position the sweep
+    # cannot confirm inside a day fails with a full refund.
+    rows = q("SELECT outcome, position_id FROM subscribe_investment"
+             " ('mmf-naira', 100000)", (), user=inv3, settlement="on")
+    r.check("inv_created_d", rows[0][0] == "held", str(rows))
+    pos_d = str(rows[0][1])
+    conn.execute("SET session_replication_role = replica")
+    conn.execute("UPDATE investment_positions"
+                 " SET created_at = now() - interval '25 hours'"
+                 " WHERE position_id = %s", (pos_d,))
+    conn.execute("SET session_replication_role = DEFAULT")
+    rec_inv2 = scalar("SELECT wallet_reconciliation()", (),
+                      user=mod1, moderator="on")
+    r.check("inv_recon_stuck",
+            rec_inv2 is not None
+            and rec_inv2["stuckInvestments"] == 1
+            and rec_inv2["pendingInvestments"] == 1,
+            str(rec_inv2)[:200])
+    r.check("inv_sweep_d",
+            scalar("SELECT settle_investments()", (),
+                   settlement="on") == 1)
+    r.check("inv_d_failed",
+            scalar("SELECT state || '/' || failure_reason"
+                   " FROM investment_positions WHERE position_id = %s",
+                   (pos_d,)) == "failed/confirmation_timeout")
+    r.check("inv_d_refunded", balance(wallets[inv3]) == 300_000,
+            str(balance(wallets[inv3])))
+
+    # AMD-INV-01/02/06: append-only log and catalogue, immutable terms,
+    # the transition table, the DSAR surface, reconciliation and the
+    # default-OFF vertical.
+    try:
+        q("DELETE FROM investment_log WHERE position_id = %s", (pos_a,))
+        r.check("inv_log_guard", False, "no exception")
+    except Exception as exc:  # noqa: BLE001 — the guard MUST raise
+        r.check("inv_log_guard", "AMD-INV-06" in str(exc),
+                str(exc)[:200])
+    try:
+        q("UPDATE investment_positions SET amount_minor = 1"
+          " WHERE position_id = %s", (pos_a,))
+        r.check("inv_terms_immutable", False, "no exception")
+    except Exception as exc:  # noqa: BLE001 — the guard MUST raise
+        r.check("inv_terms_immutable", "AMD-INV-02" in str(exc),
+                str(exc)[:200])
+    rows = q("SELECT outcome, position_id FROM subscribe_investment"
+             " ('mmf-naira', 100000)", (), user=inv1, settlement="on")
+    r.check("inv_created_e", rows[0][0] == "held", str(rows))
+    pos_e = str(rows[0][1])
+    try:
+        q("UPDATE investment_positions SET state = 'paid'"
+          " WHERE position_id = %s", (pos_e,))
+        r.check("inv_transition_guard", False, "no exception")
+    except Exception as exc:  # noqa: BLE001 — the guard MUST raise
+        r.check("inv_transition_guard", "AMD-INV-02" in str(exc),
+                str(exc)[:200])
+    rows = q("SELECT cancel_investment(%s)", (pos_e,),
+             user=inv1, settlement="on")
+    r.check("inv_cancelled_e", rows[0][0] == "cancelled", str(rows))
+    try:
+        q("DELETE FROM investment_products WHERE slug = 'mmf-naira'")
+        r.check("inv_product_append_only", False, "no exception")
+    except Exception as exc:  # noqa: BLE001 — the guard MUST raise
+        r.check("inv_product_append_only", "AMD-INV-01" in str(exc),
+                str(exc)[:200])
+    try:
+        q("UPDATE investment_products SET slug = 'x'"
+          " WHERE slug = 'mmf-naira'")
+        r.check("inv_product_terms_immutable", False, "no exception")
+    except Exception as exc:  # noqa: BLE001 — the guard MUST raise
+        r.check("inv_product_terms_immutable", "AMD-INV-01" in str(exc),
+                str(exc)[:200])
+    exp_inv = scalar("SELECT dsar_export(%s)", (inv1,), user=inv1)
+    r.check("inv_dsar_export",
+            exp_inv is not None and "investments" in exp_inv
+            and any(p["productSlug"] == "mmf-naira"
+                    and p["state"] == "reversed"
+                    and p["payoutMinor"] == 522_500
+                    and p["receiptRef"] is not None
+                    for p in exp_inv["investments"])
+            and all(k in exp_inv for k in (
+                "estates", "savings", "lending", "insurance", "events",
+                "jobs", "utilities", "whatsapp")),
+            str(exp_inv)[:200])
+    rec_inv3 = scalar("SELECT wallet_reconciliation()", (),
+                      user=mod1, moderator="on")
+    r.check("inv_reconciliation_keys",
+            rec_inv3 is not None
+            and all(k in rec_inv3 for k in (
+                "pendingInvestments", "oldestPendingInvestmentSeconds",
+                "stuckInvestments", "maturedUnpaidPositions",
+                "oldestMaturedUnpaidSeconds"))
+            and rec_inv3["pendingInvestments"] == 0
+            and rec_inv3["stuckInvestments"] == 0
+            and rec_inv3["maturedUnpaidPositions"] == 0,
+            str(rec_inv3)[:200])
+    r.check("inv_vertical_still_off_for_others",
+            scalar("SELECT vertical_enabled('investments')", (),
+                   user=bill3) is False)
+    r.check("inv_final_zero_pending_holds",
+            scalar("SELECT count(*) FROM wallet_holds"
+                   " WHERE state = 'pending'") == 0)
+
     # ------------------------- phase 9: reconciliation + guards + ledger ---
     rec = scalar("SELECT wallet_reconciliation()", (),
                  user=mod1, moderator="on")

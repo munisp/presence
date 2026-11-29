@@ -564,7 +564,7 @@ def test_openapi_post_windows():
     comps = OPENAPI.index("components:")
     assert len(re.findall(r"\n    post:", OPENAPI[bond:dating])) == 18
     assert len(re.findall(r"\n    post:", OPENAPI[dating:esc])) == 10
-    assert len(re.findall(r"\n    post:", OPENAPI[esc:comps])) == 93
+    assert len(re.findall(r"\n    post:", OPENAPI[esc:comps])) == 100
 
 
 def test_every_jobs_openapi_post_declares_idempotency():

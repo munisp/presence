@@ -7227,6 +7227,255 @@ paths:
         "404": { description: Unknown position. }
         "409": { description: The position is not paid. }
         "503": { description: Wallet rail disabled. }
+  /v1/education/courses:
+    post:
+      summary: List a course (AMD-EDU-01)
+      description: >-
+        Education: the caller lists a course — a title (1..120
+        characters, the only free text on a course), a category
+        (tutoring, short_course, exam_prep, language, professional,
+        other), a total price (1..5,000,000 minor units NGN), a
+        milestone count (1..12 — the payment cadence the learner sees
+        before enrolling) and a seat capacity (1..500). No value moves
+        — the caller must be KYC-verified; the definer re-proves the
+        standing at use. Education is all-ages: no adult gate.
+      parameters: [{ $ref: "#/components/parameters/IdempotencyKey" }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [title, category, priceMinor, milestones, capacity]
+              additionalProperties: false
+              properties:
+                title:
+                  type: string
+                  minLength: 1
+                  maxLength: 120
+                category:
+                  type: string
+                  enum: [tutoring, short_course, exam_prep, language, professional, other]
+                priceMinor:
+                  type: integer
+                  minimum: 1
+                  maximum: 5000000
+                milestones:
+                  type: integer
+                  minimum: 1
+                  maximum: 12
+                capacity:
+                  type: integer
+                  minimum: 1
+                  maximum: 500
+      responses:
+        "201": { description: Created; returns the course id. }
+        "400": { description: Invalid body. }
+        "403": { description: KYC required. }
+        "422": { description: Invalid title, category, price, milestones or capacity. }
+  /v1/education/courses/open:
+    get:
+      summary: Browse open courses (AMD-EDU-01)
+      description: >-
+        Open courses, newest first — the catalogue surface. RLS
+        limits the read to courses in the open state.
+      responses:
+        "200": { description: Open courses. }
+  /v1/education/courses/mine:
+    get:
+      summary: List my courses (AMD-EDU-01)
+      description: >-
+        The courses the caller listed (as tutor), newest first. RLS
+        enforces it.
+      responses:
+        "200": { description: The caller's courses. }
+  /v1/education/courses/{courseId}:
+    get:
+      summary: Read one course (AMD-EDU-01/06)
+      description: >-
+        Open courses are previewable; everything else is
+        party-or-moderator. Returns the course, its enrollments and
+        the append-only log, oldest first. A read outside the course
+        answers 404 — course existence is never leaked.
+      parameters:
+        - name: courseId
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        "200": { description: The course, enrollments and log. }
+        "404": { description: Unknown course, or the caller may not read it. }
+  /v1/education/courses/{courseId}/close:
+    post:
+      summary: Close a course (AMD-EDU-01)
+      description: >-
+        Tutor-only, open courses only. Stops selling seats; every live
+        enrollment runs on independent of the listing — a closed course
+        never strands escrowed value. No value moves, so the route is
+        deliberately not settlement-gated.
+      parameters:
+        - name: courseId
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+        - { $ref: "#/components/parameters/IdempotencyKey" }
+      responses:
+        "200": { description: Closed; no new seats. }
+        "403": { description: The caller is not the tutor. }
+        "404": { description: Unknown course. }
+        "409": { description: The course is not open. }
+  /v1/education/courses/{courseId}/enrollments:
+    post:
+      summary: Enroll in a course (AMD-EDU-02)
+      description: >-
+        The caller enrolls: the FULL price moves into an AMD-INN-03
+        milestone escrow in the same call — an even split, the final
+        milestone absorbing the remainder; the escrow IS the
+        enrollment. Capacity and one live enrollment per learner per
+        course are enforced inside the definer; a member never enrolls
+        in their own course; a block in either direction refuses; KYC
+        is re-proved on both sides. Settlement-gated.
+      parameters:
+        - name: courseId
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+        - { $ref: "#/components/parameters/IdempotencyKey" }
+      responses:
+        "201": { description: Enrolled; returns the enrollment id. }
+        "403": { description: KYC required. }
+        "404": { description: Unknown course. }
+        "409": { description: Not open, sold out, self-enrollment, blocked, or the caller already holds a live enrollment. }
+        "422": { description: Wallet unavailable or insufficient funds. }
+        "503": { description: Wallet rail disabled. }
+  /v1/education/enrollments/mine:
+    get:
+      summary: List my enrollments (AMD-EDU-02)
+      description: >-
+        The enrollments the caller holds as learner plus the
+        enrollments on the caller's own courses (as tutor), newest
+        first. RLS enforces it.
+      responses:
+        "200": { description: The caller's enrollments. }
+  /v1/education/enrollments/{enrollmentId}:
+    get:
+      summary: Read one enrollment (AMD-EDU-02/06)
+      description: >-
+        Party-only — the learner, the tutor or moderation. Returns the
+        enrollment and its append-only log, oldest first. A read
+        outside the enrollment answers 404 — enrollment existence is
+        never leaked.
+      parameters:
+        - name: enrollmentId
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        "200": { description: The enrollment and log. }
+        "404": { description: Unknown enrollment, or the caller may not read it. }
+  /v1/education/enrollments/{enrollmentId}/start:
+    post:
+      summary: Start delivery (AMD-EDU-03)
+      description: >-
+        Tutor-only, accepted enrollments only: marks delivery begun —
+        starting is what stops the 168 h ghosting clock. No value
+        moves, so the route is deliberately not settlement-gated.
+      parameters:
+        - name: enrollmentId
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+        - { $ref: "#/components/parameters/IdempotencyKey" }
+      responses:
+        "200": { description: Started. }
+        "403": { description: The caller is not the tutor. }
+        "404": { description: Unknown enrollment. }
+        "409": { description: The enrollment is not accepted. }
+  /v1/education/enrollments/{enrollmentId}/milestones/{milestone}/confirm:
+    post:
+      summary: Confirm a milestone (AMD-EDU-03)
+      description: >-
+        Learner-only, in-progress enrollments only: releases one
+        escrowed milestone to the tutor; the last release completes the
+        escrow and the enrollment together. Settlement-gated.
+      parameters:
+        - name: enrollmentId
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+        - name: milestone
+          in: path
+          required: true
+          schema: { type: integer, minimum: 1, maximum: 12 }
+        - { $ref: "#/components/parameters/IdempotencyKey" }
+      responses:
+        "200": { description: Confirmed; or completed when the last milestone releases. }
+        "403": { description: The caller is not the learner. }
+        "404": { description: Unknown enrollment or milestone. }
+        "409": { description: The enrollment is not in progress. }
+        "503": { description: Wallet rail disabled. }
+  /v1/education/enrollments/{enrollmentId}/dispute:
+    post:
+      summary: Dispute an enrollment (AMD-EDU-04)
+      description: >-
+        Either party escalates a live enrollment — always available,
+        deliberately NOT settlement-gated. The escrow freezes;
+        moderation resolves.
+      parameters:
+        - name: enrollmentId
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+        - { $ref: "#/components/parameters/IdempotencyKey" }
+      responses:
+        "200": { description: Disputed. }
+        "403": { description: The caller is not a party. }
+        "404": { description: Unknown enrollment. }
+        "409": { description: The enrollment is not live. }
+  /v1/moderation/education/disputed:
+    get:
+      summary: Education dispute queue (AMD-EDU-04)
+      description: >-
+        Moderator-only. Disputed enrollments with their courses,
+        oldest first — the same queue wallet_reconciliation counts.
+      responses:
+        "200": { description: Disputed enrollments. }
+        "403": { description: Moderator role required. }
+  /v1/moderation/education/enrollments/{enrollmentId}/resolve:
+    post:
+      summary: Resolve an enrollment dispute (AMD-EDU-04)
+      description: >-
+        Moderator-only, settlement-gated. "refund" cancels and returns
+        the remaining milestones to the learner; "release" completes
+        the enrollment to the tutor. Above 1,000,000 minor of
+        remaining value the AMD-ESC-01 four-eyes gate records the
+        request and answers 202 — a second moderator approves. Audited.
+      parameters:
+        - name: enrollmentId
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+        - { $ref: "#/components/parameters/IdempotencyKey" }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [decision]
+              additionalProperties: false
+              properties:
+                decision:
+                  type: string
+                  enum: [refund, release]
+      responses:
+        "200": { description: Resolved. }
+        "202": { description: Approval required — a second moderator must approve. }
+        "400": { description: Invalid decision. }
+        "403": { description: Moderator role required. }
+        "404": { description: Unknown enrollment. }
+        "409": { description: The enrollment is not disputed. }
+        "503": { description: Wallet rail disabled. }
   /v1/account/onboarding:
     get:
       summary: Consumer onboarding stepper (AMD-ONB-06)

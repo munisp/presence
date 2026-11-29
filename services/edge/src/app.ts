@@ -52,6 +52,7 @@ import { registerEventsRoutes } from "./routes/events.js";
 import { registerJobsRoutes } from "./routes/jobs.js";
 import { registerUtilitiesRoutes } from "./routes/utilities.js";
 import { registerInvestmentsRoutes } from "./routes/investments.js";
+import { registerEducationRoutes } from "./routes/education.js";
 import { registerWalletRailRoutes } from "./routes/walletRail.js";
 import { registerRoomRoutes } from "./routes/rooms.js";
 import { registerScanRoutes } from "./routes/scan.js";
@@ -274,6 +275,10 @@ export async function buildApp(ctx: EdgeContext) {
     // none; the subscribe definer re-proves KYC, age and the default-OFF
     // opt-in.
     registerInvestmentsRoutes(authed, ctx);
+    // AMD-EDU-01..06: education — enroll/confirm/resolve move value
+    // inside withSettlement; the catalogue, close, start and dispute
+    // move none; the escrow engine holds every kobo (AMD-INN-03).
+    registerEducationRoutes(authed, ctx);
     // AMD-ONB-01..06: stakeholder onboarding — applicant surface on plain
     // RLS, the decision surface under withModerator; no value moves.
     registerOnboardingRoutes(authed, ctx);

@@ -4633,6 +4633,480 @@ def main() -> int:
             scalar("SELECT count(*) FROM wallet_holds"
                    " WHERE state = 'pending'") == 0)
 
+    # ------------------------- phase 8r: education ----------------------
+    # AMD-EDU-01..06: member-to-member courses paid by milestone — the
+    # enrollment IS the escrow (an even split, the last milestone
+    # absorbing the remainder), the tutor start stops the 168 h ghosting
+    # clock, the learner confirmations delegate to the escrow release,
+    # moderation inherits the AMD-ESC-01 four-eyes gate with the
+    # enrollment resolved identically on the direct and the approved
+    # paths, and the clocks refund a ghosted seat and escalate stalled
+    # delivery. All-ages like events: KYC-gated, default-ON.
+    edu1 = mkuser()  # the tutor
+    edu2, edu3, edu5, edu6 = mkuser(), mkuser(), mkuser(), mkuser()
+    edu4 = mkuser()  # never gets a wallet
+    for u in (edu1, edu2, edu3, edu5):
+        wallets[u] = wallet_of(u)
+    # `under` already holds a wallet from the lending phase.
+    wallets[under] = str(scalar("SELECT wallet_id FROM wallets"
+                                " WHERE owner = %s AND kind = 'user'",
+                                (under,)))
+    FUNDED[edu2] = 3_000_000
+    FUNDED[edu3] = 300_000
+    FUNDED[edu5] = 500_000
+    fund(wallets[edu2], FUNDED[edu2], "rehearsal-fund-edu2-01")
+    fund(wallets[edu3], FUNDED[edu3], "rehearsal-fund-edu3-01")
+    fund(wallets[edu5], FUNDED[edu5], "rehearsal-fund-edu5-01")
+
+    # AMD-EDU-01: the create refusal battery — every bound is the
+    # definer's, and education is all-ages (no adult gate anywhere).
+    rows = q("SELECT outcome FROM create_course"
+             " ('WAEC Maths', 'exam_prep', 400000, 3::smallint, 2)")
+    r.check("edu_create_no_user", rows[0][0] == "forbidden", str(rows))
+    rows = q("SELECT outcome FROM create_course"
+             " ('WAEC Maths', 'exam_prep', 400000, 3::smallint, 2)",
+             (), user=nk)
+    r.check("edu_create_kyc", rows[0][0] == "kyc_required", str(rows))
+    rows = q("SELECT outcome FROM create_course"
+             " ('', 'exam_prep', 400000, 3::smallint, 2)", (), user=edu1)
+    r.check("edu_create_bad_title", rows[0][0] == "invalid_title",
+            str(rows))
+    rows = q("SELECT outcome FROM create_course"
+             " ('X', 'rocket_science', 400000, 3::smallint, 2)",
+             (), user=edu1)
+    r.check("edu_create_bad_category", rows[0][0] == "invalid_category",
+            str(rows))
+    rows = q("SELECT outcome FROM create_course"
+             " ('X', 'exam_prep', 5000001, 3::smallint, 2)", (), user=edu1)
+    r.check("edu_create_bad_price", rows[0][0] == "invalid_price",
+            str(rows))
+    rows = q("SELECT outcome FROM create_course"
+             " ('X', 'exam_prep', 400000, 13::smallint, 2)", (), user=edu1)
+    r.check("edu_create_bad_milestones",
+            rows[0][0] == "invalid_milestones", str(rows))
+    rows = q("SELECT outcome FROM create_course"
+             " ('X', 'exam_prep', 400000, 3::smallint, 501)", (), user=edu1)
+    r.check("edu_create_bad_capacity", rows[0][0] == "invalid_capacity",
+            str(rows))
+    # All-ages: an underage verified member lists and gets paid.
+    rows = q("SELECT outcome, course_id FROM create_course"
+             " ('Chess for beginners', 'other', 50000, 1::smallint, 5)",
+             (), user=under)
+    r.check("edu_create_underage_ok", rows[0][0] == "created", str(rows))
+    crs_u = str(rows[0][1])
+    r.check("edu_vertical_default_on",
+            scalar("SELECT vertical_enabled('education')", (),
+                   user=edu2) is True)
+    r.check("edu_vertical_all_ages",
+            scalar("SELECT vertical_enabled('education')", (),
+                   user=under) is True)
+    under_before = balance(wallets[under])
+    rows = q("SELECT outcome, enrollment_id FROM enroll_course(%s)",
+             (crs_u,), user=edu3, settlement="on")
+    r.check("edu_under_course_enrolled", rows[0][0] == "enrolled",
+            str(rows))
+    enr_u = str(rows[0][1])
+    out = scalar("SELECT start_enrollment(%s)", (enr_u,), user=under)
+    r.check("edu_under_course_started", out == "started", out)
+    out = scalar("SELECT confirm_enrollment_milestone(%s, 1::smallint)",
+                 (enr_u,), user=edu3, settlement="on")
+    r.check("edu_under_course_completed", out == "completed", out)
+    r.check("edu_under_paid_in_full",
+            balance(wallets[under]) == under_before + 50_000,
+            str(balance(wallets[under])))
+
+    # Course A: 400k over 3 milestones, 2 seats.
+    rows = q("SELECT outcome, course_id FROM create_course"
+             " ('WAEC Maths — algebra intensive', 'exam_prep', 400000,"
+             " 3::smallint, 2)", (), user=edu1)
+    r.check("edu_course_a_created", rows[0][0] == "created", str(rows))
+    crs_a = str(rows[0][1])
+
+    # The enroll refusal battery (AMD-EDU-02): gate, KYC, the course,
+    # self, the tutor's re-proved standing, the block, the duplicate,
+    # insufficient funds, the seats.
+    rows = q("SELECT outcome FROM enroll_course(%s)", (crs_a,), user=edu2)
+    r.check("edu_enroll_no_gate", rows[0][0] == "forbidden", str(rows))
+    rows = q("SELECT outcome FROM enroll_course(%s)", (crs_a,), user=nk,
+             settlement="on")
+    r.check("edu_enroll_kyc", rows[0][0] == "kyc_required", str(rows))
+    rows = q("SELECT outcome FROM enroll_course(%s)",
+             (str(uuid.uuid4()),), user=edu2, settlement="on")
+    r.check("edu_enroll_unknown", rows[0][0] == "unknown_course", str(rows))
+    rows = q("SELECT outcome FROM enroll_course(%s)", (crs_a,), user=edu1,
+             settlement="on")
+    r.check("edu_enroll_self", rows[0][0] == "self_enrollment", str(rows))
+    q("INSERT INTO blocks (blocker, blocked) VALUES (%s, %s)",
+      (edu6, edu1))
+    rows = q("SELECT outcome FROM enroll_course(%s)", (crs_a,), user=edu6,
+             settlement="on")
+    r.check("edu_enroll_blocked", rows[0][0] == "blocked", str(rows))
+    q("DELETE FROM blocks WHERE blocker = %s AND blocked = %s",
+      (edu6, edu1))
+    conn.execute("SET session_replication_role = replica")
+    conn.execute("UPDATE users SET kyc_state = 'pending'"
+                 " WHERE user_id = %s", (edu1,))
+    conn.execute("SET session_replication_role = DEFAULT")
+    rows = q("SELECT outcome FROM enroll_course(%s)", (crs_a,), user=edu2,
+             settlement="on")
+    r.check("edu_enroll_tutor_kyc_reproved",
+            rows[0][0] == "kyc_required", str(rows))
+    conn.execute("SET session_replication_role = replica")
+    conn.execute("UPDATE users SET kyc_state = 'verified'"
+                 " WHERE user_id = %s", (edu1,))
+    conn.execute("SET session_replication_role = DEFAULT")
+    rows = q("SELECT outcome, enrollment_id FROM enroll_course(%s)",
+             (crs_a,), user=edu2, settlement="on")
+    r.check("edu_enrolled_a", rows[0][0] == "enrolled", str(rows))
+    enr_a = str(rows[0][1])
+    rows = q("SELECT outcome FROM enroll_course(%s)", (crs_a,), user=edu2,
+             settlement="on")
+    r.check("edu_enroll_duplicate", rows[0][0] == "duplicate_enrollment",
+            str(rows))
+    rows = q("SELECT outcome FROM enroll_course(%s)", (crs_a,), user=edu3,
+             settlement="on")
+    r.check("edu_enroll_insufficient",
+            rows[0][0] == "insufficient_funds", str(rows))
+    rows = q("SELECT outcome FROM enroll_course(%s)", (crs_a,), user=edu4,
+             settlement="on")
+    r.check("edu_enroll_wallet_unavailable",
+            rows[0][0] == "wallet_unavailable", str(rows))
+    rows = q("SELECT outcome, enrollment_id FROM enroll_course(%s)",
+             (crs_a,), user=edu5, settlement="on")
+    r.check("edu_enrolled_a2", rows[0][0] == "enrolled", str(rows))
+    enr_a2 = str(rows[0][1])
+    rows = q("SELECT outcome FROM enroll_course(%s)", (crs_a,), user=edu6,
+             settlement="on")
+    r.check("edu_enroll_sold_out", rows[0][0] == "sold_out", str(rows))
+    # The composition: one escrow, an even split with the last milestone
+    # absorbing the remainder, the seat taken atomically.
+    r.check("edu_enrollment_is_the_escrow",
+            scalar("SELECT n.state FROM edu_enrollments n"
+                   " WHERE n.enrollment_id = %s", (enr_a,)) == "accepted"
+            and scalar("SELECT e.state FROM escrow_agreements e"
+                       " JOIN edu_enrollments n ON n.escrow_id = e.escrow_id"
+                       " WHERE n.enrollment_id = %s", (enr_a,)) == "active")
+    r.check("edu_even_split",
+            scalar("SELECT array_agg(amount_minor ORDER BY seq)"
+                   " FROM escrow_milestones m"
+                   " JOIN edu_enrollments n ON n.escrow_id = m.escrow_id"
+                   " WHERE n.enrollment_id = %s", (enr_a,))
+            == [133_333, 133_333, 133_334])
+    r.check("edu_enroll_parked_not_spent",
+            balance(wallets[edu2]) == 3_000_000,
+            str(balance(wallets[edu2])))
+
+    # Closing a course stops selling seats but never strands a live
+    # enrollment (AMD-EDU-01).
+    out = scalar("SELECT close_course(%s)", (crs_a,), user=edu2)
+    r.check("edu_close_tutor_only", out == "forbidden", out)
+    out = scalar("SELECT close_course(%s)", (crs_a,), user=edu1)
+    r.check("edu_closed_a", out == "closed", out)
+    rows = q("SELECT outcome FROM enroll_course(%s)", (crs_a,), user=edu6,
+             settlement="on")
+    r.check("edu_enroll_closed", rows[0][0] == "illegal_state", str(rows))
+    out = scalar("SELECT close_course(%s)", (crs_a,), user=edu1)
+    r.check("edu_close_twice", out == "illegal_state", out)
+
+    # Flow A: the cadence — start (tutor only, stops the ghost clock),
+    # confirm one milestone at a time (learner only); the last release
+    # completes escrow and enrollment together.
+    out = scalar("SELECT confirm_enrollment_milestone(%s, 1::smallint)",
+                 (enr_a,), user=edu2, settlement="on")
+    r.check("edu_confirm_before_start", out == "illegal_state", out)
+    out = scalar("SELECT start_enrollment(%s)", (enr_a,), user=edu2)
+    r.check("edu_start_tutor_only", out == "forbidden", out)
+    out = scalar("SELECT start_enrollment(%s)", (enr_a,), user=edu1)
+    r.check("edu_started_a", out == "started", out)
+    out = scalar("SELECT start_enrollment(%s)", (enr_a,), user=edu1)
+    r.check("edu_start_twice", out == "illegal_state", out)
+    out = scalar("SELECT confirm_enrollment_milestone(%s, 1::smallint)",
+                 (enr_a,), user=edu1, settlement="on")
+    r.check("edu_confirm_learner_only", out == "forbidden", out)
+    out = scalar("SELECT confirm_enrollment_milestone(%s, 1::smallint)",
+                 (enr_a,), user=edu2)
+    r.check("edu_confirm_no_gate", out == "forbidden", out)
+    out = scalar("SELECT confirm_enrollment_milestone(%s, 1::smallint)",
+                 (enr_a,), user=edu2, settlement="on")
+    r.check("edu_milestone_one", out == "confirmed", out)
+    out = scalar("SELECT confirm_enrollment_milestone(%s, 2::smallint)",
+                 (enr_a,), user=edu2, settlement="on")
+    r.check("edu_milestone_two", out == "confirmed", out)
+    out = scalar("SELECT confirm_enrollment_milestone(%s, 3::smallint)",
+                 (enr_a,), user=edu2, settlement="on")
+    r.check("edu_last_milestone_completes", out == "completed", out)
+    r.check("edu_a_completion",
+            scalar("SELECT state FROM edu_enrollments"
+                   " WHERE enrollment_id = %s", (enr_a,)) == "completed"
+            and scalar("SELECT e.state FROM escrow_agreements e"
+                       " JOIN edu_enrollments n ON n.escrow_id = e.escrow_id"
+                       " WHERE n.enrollment_id = %s", (enr_a,)) == "completed"
+            and scalar("SELECT count(*) FROM edu_log"
+                       " WHERE enrollment_id = %s"
+                       " AND to_state = 'milestone_confirmed'",
+                       (enr_a,)) == 2)
+    # The second seat completes too — closing the course stranded nothing.
+    out = scalar("SELECT start_enrollment(%s)", (enr_a2,), user=edu1)
+    r.check("edu_started_a2", out == "started", out)
+    for seq in (1, 2, 3):
+        out = scalar("SELECT confirm_enrollment_milestone"
+                     "(%s, %s::smallint)", (enr_a2, seq), user=edu5,
+                     settlement="on")
+    r.check("edu_a2_completed", out == "completed", out)
+    r.check("edu_a_balances",
+            balance(wallets[edu1]) == 800_000
+            and balance(wallets[edu2]) == 2_600_000
+            and balance(wallets[edu5]) == 100_000,
+            f"{balance(wallets[edu1])}")
+
+    # Flow B: dispute mid-delivery; a moderated refund returns the
+    # remaining milestone and cancels the enrollment (below the
+    # four-eyes threshold — resolves directly).
+    rows = q("SELECT outcome, course_id FROM create_course"
+             " ('Portrait photography', 'short_course', 600000,"
+             " 2::smallint, 10)", (), user=edu1)
+    crs_b = str(rows[0][1])
+    rows = q("SELECT outcome, enrollment_id FROM enroll_course(%s)",
+             (crs_b,), user=edu2, settlement="on")
+    r.check("edu_enrolled_b", rows[0][0] == "enrolled", str(rows))
+    enr_b = str(rows[0][1])
+    out = scalar("SELECT start_enrollment(%s)", (enr_b,), user=edu1)
+    r.check("edu_started_b", out == "started", out)
+    out = scalar("SELECT confirm_enrollment_milestone(%s, 1::smallint)",
+                 (enr_b,), user=edu2, settlement="on")
+    r.check("edu_b_milestone_one", out == "confirmed", out)
+    out = scalar("SELECT dispute_enrollment(%s)", (enr_b,), user=edu1)
+    r.check("edu_b_disputed_by_tutor", out == "disputed", out)
+    out = scalar("SELECT resolve_enrollment(%s, 'refund')", (enr_b,),
+                 user=edu1, settlement="on")
+    r.check("edu_resolve_moderator_only", out == "forbidden", out)
+    out = scalar("SELECT resolve_enrollment(%s, 'refund')", (enr_b,),
+                 user=mod1, moderator="on")
+    r.check("edu_resolve_no_gate", out == "forbidden", out)
+    out = scalar("SELECT resolve_enrollment(%s, 'redo')", (enr_b,),
+                 user=mod1, moderator="on", settlement="on")
+    r.check("edu_resolve_bad_decision", out == "invalid_decision", out)
+    out = scalar("SELECT resolve_enrollment(%s, 'refund')", (enr_b,),
+                 user=mod1, moderator="on", settlement="on")
+    r.check("edu_b_refund_resolved", out == "resolved", out)
+    r.check("edu_b_refund_conservation",
+            scalar("SELECT state FROM edu_enrollments"
+                   " WHERE enrollment_id = %s", (enr_b,)) == "cancelled"
+            and balance(wallets[edu2]) == 2_300_000
+            and balance(wallets[edu1]) == 1_100_000,
+            f"{balance(wallets[edu2])}")
+    out = scalar("SELECT resolve_enrollment(%s, 'refund')", (enr_b,),
+                 user=mod1, moderator="on", settlement="on")
+    r.check("edu_resolve_twice", out == "illegal_state", out)
+
+    # Flow C: above the four-eyes floor — the release request is
+    # recorded, no value moves, the enrollment stays disputed; the
+    # second moderator's approval resolves the enrollment identically.
+    rows = q("SELECT outcome, course_id FROM create_course"
+             " ('PMP certificate prep', 'professional', 1500000,"
+             " 1::smallint, 10)", (), user=edu1)
+    crs_c = str(rows[0][1])
+    rows = q("SELECT outcome, enrollment_id FROM enroll_course(%s)",
+             (crs_c,), user=edu2, settlement="on")
+    r.check("edu_enrolled_c", rows[0][0] == "enrolled", str(rows))
+    enr_c = str(rows[0][1])
+    out = scalar("SELECT dispute_enrollment(%s)", (enr_c,), user=edu2)
+    r.check("edu_c_disputed", out == "disputed", out)
+    edu1_mid = balance(wallets[edu1])
+    out = scalar("SELECT resolve_enrollment(%s, 'release')", (enr_c,),
+                 user=mod1, moderator="on", settlement="on")
+    r.check("edu_c_four_eyes_gate", out == "approval_required", out)
+    r.check("edu_c_no_value_on_gate",
+            balance(wallets[edu1]) == edu1_mid
+            and scalar("SELECT state FROM edu_enrollments"
+                       " WHERE enrollment_id = %s", (enr_c,)) == "disputed")
+    appr_edu = scalar("SELECT a.approval_id FROM escrow_resolve_approvals a"
+                      " JOIN edu_enrollments n ON n.escrow_id = a.escrow_id"
+                      " WHERE n.enrollment_id = %s AND a.state = 'pending'",
+                      (enr_c,))
+    r.check("edu_c_approval_recorded", appr_edu is not None)
+    out = scalar("SELECT approve_escrow_resolution(%s)", (appr_edu,),
+                 user=mod2, moderator="on", settlement="on")
+    r.check("edu_c_second_pair_resolves", out == "resolved", out)
+    r.check("edu_c_enrollment_propagated",
+            scalar("SELECT state FROM edu_enrollments"
+                   " WHERE enrollment_id = %s", (enr_c,)) == "completed"
+            and scalar("SELECT completed_at IS NOT NULL"
+                       " FROM edu_enrollments"
+                       " WHERE enrollment_id = %s", (enr_c,)) is True
+            and balance(wallets[edu1]) == edu1_mid + 1_500_000)
+
+    # Flow D: the ghosting clock — an accepted enrollment the tutor
+    # never starts auto-refunds at 168 h. Aging bypasses the row
+    # guards via the replica role.
+    rows = q("SELECT outcome, course_id FROM create_course"
+             " ('Yoruba conversation', 'language', 100000, 1::smallint,"
+             " 1)", (), user=edu1)
+    crs_d = str(rows[0][1])
+    rows = q("SELECT outcome, enrollment_id FROM enroll_course(%s)",
+             (crs_d,), user=edu2, settlement="on")
+    enr_d = str(rows[0][1])
+    edu2_before_d = balance(wallets[edu2])
+    conn.execute("SET session_replication_role = replica")
+    conn.execute("UPDATE edu_enrollments"
+                 "   SET created_at = now() - interval '169 hours'"
+                 " WHERE enrollment_id = %s", (enr_d,))
+    conn.execute("SET session_replication_role = DEFAULT")
+    n = scalar("SELECT expire_stale_enrollments()", (), settlement="on")
+    r.check("edu_ghost_enrollment_expired", n == 1, str(n))
+    r.check("edu_ghost_refund_walks_legal_path",
+            scalar("SELECT state FROM edu_enrollments"
+                   " WHERE enrollment_id = %s", (enr_d,)) == "cancelled"
+            and scalar("SELECT e.state FROM escrow_agreements e"
+                       " JOIN edu_enrollments n ON n.escrow_id = e.escrow_id"
+                       " WHERE n.enrollment_id = %s", (enr_d,)) == "refunded"
+            and balance(wallets[edu2]) == edu2_before_d)
+
+    # Flow E: stalled delivery escalates — an in_progress enrollment
+    # with no completion for 30 days moves to disputed, surfaces in
+    # reconciliation, and moderation refunds.
+    rows = q("SELECT outcome, course_id FROM create_course"
+             " ('French for travellers', 'language', 100000,"
+             " 1::smallint, 10)", (), user=edu1)
+    crs_e = str(rows[0][1])
+    rows = q("SELECT outcome, enrollment_id FROM enroll_course(%s)",
+             (crs_e,), user=edu2, settlement="on")
+    enr_e = str(rows[0][1])
+    out = scalar("SELECT start_enrollment(%s)", (enr_e,), user=edu1)
+    r.check("edu_e_started", out == "started", out)
+    conn.execute("SET session_replication_role = replica")
+    conn.execute("UPDATE edu_enrollments"
+                 "   SET started_at = now() - interval '31 days'"
+                 " WHERE enrollment_id = %s", (enr_e,))
+    conn.execute("SET session_replication_role = DEFAULT")
+    n = scalar("SELECT expire_stale_enrollments()", (), settlement="on")
+    r.check("edu_stale_work_escalates", n == 1, str(n))
+    r.check("edu_e_disputed_by_clock",
+            scalar("SELECT state FROM edu_enrollments"
+                   " WHERE enrollment_id = %s", (enr_e,)) == "disputed")
+    rec_edu = scalar("SELECT wallet_reconciliation()", (),
+                     user=mod1, moderator="on")
+    r.check("edu_recon_open_dispute",
+            rec_edu is not None
+            and rec_edu["openEducationDisputes"] == 1
+            and rec_edu["oldestEducationDisputeSeconds"] >= 0,
+            str(rec_edu)[:200])
+    out = scalar("SELECT resolve_enrollment(%s, 'refund')", (enr_e,),
+                 user=mod1, moderator="on", settlement="on")
+    r.check("edu_e_refunded", out == "resolved", out)
+    r.check("edu_final_balances",
+            balance(wallets[edu2]) == 800_000
+            and balance(wallets[edu1]) == 2_600_000
+            and balance(wallets[edu3]) == 250_000,
+            f"{balance(wallets[edu2])}")
+
+    # The expirer refuses to run with the settlement rail off (value
+    # moves on the refund path); the guards hold.
+    try:
+        scalar("SELECT expire_stale_enrollments()")
+        r.check("edu_expire_requires_settlement", False, "no exception")
+    except Exception as exc:  # noqa: BLE001 — the expirer MUST raise
+        r.check("edu_expire_requires_settlement",
+                "AMD-EDU-05" in str(exc), str(exc)[:200])
+    try:
+        q("DELETE FROM edu_log")
+        r.check("edu_log_guard", False, "no exception")
+    except Exception as exc:  # noqa: BLE001 — the guard MUST raise
+        r.check("edu_log_guard", "AMD-EDU-06" in str(exc), str(exc)[:200])
+    try:
+        q("UPDATE edu_courses SET price_minor = 1 WHERE course_id = %s",
+          (crs_a,))
+        r.check("edu_course_terms_immutable", False, "no exception")
+    except Exception as exc:  # noqa: BLE001 — the guard MUST raise
+        r.check("edu_course_terms_immutable", "AMD-EDU-01" in str(exc),
+                str(exc)[:200])
+    try:
+        q("UPDATE edu_enrollments SET agreed_minor = 1"
+          " WHERE enrollment_id = %s", (enr_a,))
+        r.check("edu_enrollment_terms_immutable", False, "no exception")
+    except Exception as exc:  # noqa: BLE001 — the guard MUST raise
+        r.check("edu_enrollment_terms_immutable", "AMD-EDU-02" in str(exc),
+                str(exc)[:200])
+    rows = q("SELECT outcome, enrollment_id FROM enroll_course(%s)",
+             (crs_e,), user=edu5, settlement="on")
+    r.check("edu_enrolled_g", rows[0][0] == "enrolled", str(rows))
+    enr_g = str(rows[0][1])
+    try:
+        q("UPDATE edu_enrollments SET state = 'completed'"
+          " WHERE enrollment_id = %s", (enr_g,))
+        r.check("edu_transition_guard", False, "no exception")
+    except Exception as exc:  # noqa: BLE001 — the guard MUST raise
+        r.check("edu_transition_guard", "AMD-EDU-02" in str(exc),
+                str(exc)[:200])
+    out = scalar("SELECT dispute_enrollment(%s)", (enr_g,), user=edu5)
+    r.check("edu_g_disputed", out == "disputed", out)
+    out = scalar("SELECT resolve_enrollment(%s, 'refund')", (enr_g,),
+                 user=mod1, moderator="on", settlement="on")
+    r.check("edu_g_refunded", out == "resolved", out)
+    r.check("edu_g_refund_conservation",
+            balance(wallets[edu5]) == 100_000,
+            str(balance(wallets[edu5])))
+
+    # AMD-EDU-06: the education surface joins the DSAR export — the
+    # tutor sees every enrollment on their courses, the learner sees
+    # their own — and reconciliation closes clean.
+    exp_edu = scalar("SELECT dsar_export(%s)", (edu1,), user=edu1)
+    r.check("edu_dsar_tutor",
+            exp_edu is not None and "education" in exp_edu
+            and any(c["role"] == "tutor"
+                    and c["title"] == "WAEC Maths — algebra intensive"
+                    and c["state"] == "closed"
+                    and len(c["enrollments"]) == 2
+                    for c in exp_edu["education"])
+            and all(k in exp_edu for k in (
+                "estates", "savings", "lending", "insurance", "events",
+                "jobs", "utilities", "investments", "whatsapp")),
+            str(exp_edu)[:200])
+    exp_edu2 = scalar("SELECT dsar_export(%s)", (edu2,), user=edu2)
+    r.check("edu_dsar_learner",
+            exp_edu2 is not None and "education" in exp_edu2
+            and any(c["role"] == "learner"
+                    and any(e["state"] == "completed"
+                            for e in c["enrollments"])
+                    for c in exp_edu2["education"]),
+            str(exp_edu2)[:200])
+    rec_edu2 = scalar("SELECT wallet_reconciliation()", (),
+                      user=mod1, moderator="on")
+    r.check("edu_reconciliation_keys",
+            rec_edu2 is not None
+            and all(k in rec_edu2 for k in (
+                "openEducationDisputes", "oldestEducationDisputeSeconds",
+                "stuckEducationEnrollments"))
+            and rec_edu2["openEducationDisputes"] == 0
+            and rec_edu2["stuckEducationEnrollments"] == 0,
+            str(rec_edu2)[:200])
+
+    # AMD-VXT-01: `education` holds its catalogue row (sort 180) — an
+    # all-ages, default-ON row — and narrows like every default-ON row.
+    r.check("edu_vertical_catalogue_row",
+            scalar("SELECT sort_order FROM vertical_catalogue"
+                   " WHERE vertical = 'education'") == 180
+            and scalar("SELECT requires_kyc FROM vertical_catalogue"
+                       " WHERE vertical = 'education'") is True
+            and scalar("SELECT requires_adult FROM vertical_catalogue"
+                       " WHERE vertical = 'education'") is False
+            and scalar("SELECT default_enabled FROM vertical_catalogue"
+                       " WHERE vertical = 'education'") is True
+            and scalar("SELECT count(*) FROM vertical_catalogue") == 22)
+    out = scalar("SELECT set_user_verticals('{\"education\": false}'::jsonb,"
+                 " 'settings')", (), user=edu6)
+    r.check("edu_vertical_narrowed", out == "updated", out)
+    r.check("edu_vertical_narrowed_resolves_off",
+            scalar("SELECT vertical_enabled('education')", (),
+                   user=edu6) is False)
+    out = scalar("SELECT set_user_verticals('{\"education\": true}'::jsonb,"
+                 " 'settings')", (), user=edu6)
+    r.check("edu_vertical_restored", out == "updated", out)
+    r.check("edu_final_zero_pending_holds",
+            scalar("SELECT count(*) FROM wallet_holds"
+                   " WHERE state = 'pending'") == 0)
+
+
     # ------------------------- phase 9: reconciliation + guards + ledger ---
     rec = scalar("SELECT wallet_reconciliation()", (),
                  user=mod1, moderator="on")

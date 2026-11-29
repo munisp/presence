@@ -1851,6 +1851,37 @@ def main() -> int:
         and (ROOT / "tests" / "test_batch79.py").exists(),
     )
 
+    # ---------------------------------------------------- batch 80 --------
+    edu_mig_path = ROOT / "db" / "migrations" / "0050_education.sql"
+    edu_mig_src = edu_mig_path.read_text() if edu_mig_path.exists() else ""
+    check(
+        "AMD-EDU-01..06 education: course catalogue, enrollment-as-escrow, cadence, clocks",
+        all(anchor in edu_mig_src for anchor in (
+            "CREATE TABLE edu_courses (",
+            "CREATE TABLE edu_enrollments (",
+            "CREATE TABLE edu_log (",
+            "CREATE OR REPLACE FUNCTION create_course(",
+            "CREATE OR REPLACE FUNCTION enroll_course(",
+            "CREATE OR REPLACE FUNCTION confirm_enrollment_milestone(",
+            "CREATE OR REPLACE FUNCTION resolve_enrollment(",
+            "CREATE OR REPLACE FUNCTION expire_stale_enrollments(",
+            "'openEducationDisputes'",
+        )),
+    )
+    check(
+        "batch-80 migration rides both initdb mounts as 52",
+        "=db/migrations/0050_education.sql" in k8s_readme_src
+        and "/docker-entrypoint-initdb.d/52_education.sql:ro"
+        in compose_src,
+    )
+    check(
+        "batch-80 docs + tests: addendum AMD-EDU, OpenAPI education block, pytest mirror",
+        "AMD-EDU-04" in (ROOT / "docs" / "spec" / "srs-addendum-001.md").read_text()
+        and "/v1/education/courses:"
+        in (ROOT / "docs" / "api" / "openapi.yaml").read_text()
+        and (ROOT / "tests" / "test_batch80.py").exists(),
+    )
+
     print()
     if failures:
         print(f"{len(failures)} check(s) FAILED")

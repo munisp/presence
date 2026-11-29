@@ -3278,6 +3278,337 @@ def main() -> int:
             scalar("SELECT count(*) FROM wallet_holds"
                    " WHERE state = 'pending'") == 0)
 
+    # ------------------------- phase 8n: ticketed gatherings --------------
+    # AMD-EVT-01..06: single-sided ticket escrow over wallet holds —
+    # atomic purchase with capacity and duplicate refusals, the ungated
+    # one-time door stamp, atomic completion paying the held tickets
+    # (disputed stay put), atomic cancellation refunding held and
+    # disputed alike, moderated refund/release resolution, and the
+    # 30-day auto-cancel clock.
+    evt1, evt2, evt3, evt4 = mkuser(), mkuser(), mkuser(), mkuser()
+    evt5 = mkuser()
+    for u in (evt1, evt2, evt3, evt4, evt5):
+        wallets[u] = wallet_of(u)
+    FUNDED[evt1] = 100_000
+    FUNDED[evt2] = 500_000
+    FUNDED[evt3] = 300_000
+    FUNDED[evt4] = 200_000
+    fund(wallets[evt1], FUNDED[evt1], "rehearsal-fund-evt1-01")
+    fund(wallets[evt2], FUNDED[evt2], "rehearsal-fund-evt2-01")
+    fund(wallets[evt3], FUNDED[evt3], "rehearsal-fund-evt3-01")
+    fund(wallets[evt4], FUNDED[evt4], "rehearsal-fund-evt4-01")
+
+    # Refusals the create definer owns: no caller, KYC (never adult —
+    # events are all-ages), and the AMD-EVT-01 bounds.
+    rows = q("SELECT outcome FROM create_event"
+             " ('Gig', 'concert', 50000, 100, now() + interval '2 days')")
+    r.check("evt_create_no_user", rows[0][0] == "forbidden", str(rows))
+    rows = q("SELECT outcome FROM create_event"
+             " ('Gig', 'concert', 50000, 100, now() + interval '2 days')",
+             (), user=nk)
+    r.check("evt_create_kyc", rows[0][0] == "kyc_required", str(rows))
+    for bad in ("", "x" * 121):
+        rows = q("SELECT outcome FROM create_event"
+                 " (%s, 'concert', 50000, 100,"
+                 "  now() + interval '2 days')", (bad,), user=evt1)
+        r.check(f"evt_create_bad_title_{len(bad)}",
+                rows[0][0] == "invalid_title", str(rows))
+    rows = q("SELECT outcome FROM create_event"
+             " ('Gig', 'rave', 50000, 100, now() + interval '2 days')",
+             (), user=evt1)
+    r.check("evt_create_bad_category",
+            rows[0][0] == "invalid_category", str(rows))
+    for bad in (0, 5_000_001):
+        rows = q("SELECT outcome FROM create_event"
+                 " ('Gig', 'concert', %s, 100,"
+                 "  now() + interval '2 days')", (bad,), user=evt1)
+        r.check(f"evt_create_bad_price_{bad}",
+                rows[0][0] == "invalid_price", str(rows))
+    for bad in (0, 10_001):
+        rows = q("SELECT outcome FROM create_event"
+                 " ('Gig', 'concert', 50000, %s,"
+                 "  now() + interval '2 days')", (bad,), user=evt1)
+        r.check(f"evt_create_bad_capacity_{bad}",
+                rows[0][0] == "invalid_capacity", str(rows))
+    rows = q("SELECT outcome FROM create_event"
+             " ('Gig', 'concert', 50000, 100, now() - interval '1 day')",
+             (), user=evt1)
+    r.check("evt_create_past_start",
+            rows[0][0] == "invalid_starts_at", str(rows))
+    rows = q("SELECT outcome FROM create_event"
+             " ('Gig', 'concert', 50000, 100, now() + interval '366 days')",
+             (), user=evt1)
+    r.check("evt_create_far_start",
+            rows[0][0] == "invalid_starts_at", str(rows))
+    # Events are all-ages: a KYC-verified minor lists fine — the
+    # catalogue carries no adult gate for this vertical.
+    rows = q("SELECT outcome FROM create_event"
+             " ('School Fair', 'other', 1000, 50,"
+             "  now() + interval '10 days')", (), user=under)
+    r.check("evt_create_underage_ok", rows[0][0] == "created", str(rows))
+
+    # Flow A: purchase -> check-in -> dispute -> complete -> moderated
+    # refund. Completion pays the held tickets; the disputed one stays.
+    rows = q("SELECT outcome, event_id FROM create_event"
+             " ('Jazz Night', 'concert', 50000, 3,"
+             "  now() + interval '2 days')", (), user=evt1)
+    r.check("evt_created_a", rows[0][0] == "created", str(rows))
+    evt_a = str(rows[0][1])
+    r.check("evt_rls_open_visible",
+            scalar("SELECT count(*) FROM event_listings"
+                   " WHERE event_id = %s", (evt_a,), user=evt2) == 1)
+    rows = q("SELECT outcome FROM buy_ticket(%s)", (evt_a,), user=evt2)
+    r.check("evt_buy_no_gate", rows[0][0] == "forbidden", str(rows))
+    rows = q("SELECT outcome FROM buy_ticket(%s)", (evt_a,),
+             user=nk, settlement="on")
+    r.check("evt_buy_kyc", rows[0][0] == "kyc_required", str(rows))
+    rows = q("SELECT outcome FROM buy_ticket(%s)", (str(uuid.uuid4()),),
+             user=evt2, settlement="on")
+    r.check("evt_buy_unknown", rows[0][0] == "unknown_event", str(rows))
+    rows = q("SELECT outcome, ticket_id FROM buy_ticket(%s)", (evt_a,),
+             user=evt2, settlement="on")
+    r.check("evt_bought_a2", rows[0][0] == "purchased", str(rows))
+    tick_a2 = str(rows[0][1])
+    rows = q("SELECT outcome FROM buy_ticket(%s)", (evt_a,),
+             user=evt2, settlement="on")
+    r.check("evt_buy_duplicate", rows[0][0] == "duplicate_ticket", str(rows))
+    rows = q("SELECT outcome FROM buy_ticket(%s)", (evt_a,),
+             user=evt1, settlement="on")
+    r.check("evt_buy_self", rows[0][0] == "self_purchase", str(rows))
+    q("INSERT INTO blocks (blocker, blocked) VALUES (%s, %s)", (evt4, evt1))
+    rows = q("SELECT outcome FROM buy_ticket(%s)", (evt_a,),
+             user=evt4, settlement="on")
+    r.check("evt_buy_blocked", rows[0][0] == "blocked", str(rows))
+    q("DELETE FROM blocks WHERE blocker = %s AND blocked = %s", (evt4, evt1))
+    rows = q("SELECT outcome, ticket_id FROM buy_ticket(%s)", (evt_a,),
+             user=evt3, settlement="on")
+    r.check("evt_bought_a3", rows[0][0] == "purchased", str(rows))
+    tick_a3 = str(rows[0][1])
+    r.check("evt_a_hold_pending",
+            scalar("SELECT h.state FROM wallet_holds h"
+                   " JOIN event_tickets t ON t.hold_id = h.hold_id"
+                   " WHERE t.ticket_id = %s", (tick_a2,)) == "pending")
+    # The door: organizer-only, once, ungated.
+    rows = q("SELECT check_in_ticket(%s)", (tick_a2,), user=evt2)
+    r.check("evt_checkin_not_org", rows[0][0] == "forbidden", str(rows))
+    rows = q("SELECT check_in_ticket(%s)", (tick_a2,), user=evt1)
+    r.check("evt_checked_in_a2", rows[0][0] == "checked_in", str(rows))
+    rows = q("SELECT check_in_ticket(%s)", (tick_a2,), user=evt1)
+    r.check("evt_checkin_twice",
+            rows[0][0] == "already_checked_in", str(rows))
+    # The dispute: attendee-only, ungated.
+    rows = q("SELECT dispute_ticket(%s)", (tick_a3,), user=evt1)
+    r.check("evt_dispute_not_attendee", rows[0][0] == "forbidden", str(rows))
+    rows = q("SELECT dispute_ticket(%s)", (tick_a3,), user=evt3)
+    r.check("evt_disputed_a3", rows[0][0] == "disputed", str(rows))
+    # Completion refuses before the start; sales close after it.
+    rows = q("SELECT complete_event(%s)", (evt_a,),
+             user=evt1, settlement="on")
+    r.check("evt_complete_not_started",
+            rows[0][0] == "not_started", str(rows))
+    conn.execute("SET session_replication_role = replica")
+    conn.execute("UPDATE event_listings"
+                 " SET starts_at = now() - interval '1 hour'"
+                 " WHERE event_id = %s", (evt_a,))
+    conn.execute("SET session_replication_role = DEFAULT")
+    rows = q("SELECT outcome FROM buy_ticket(%s)", (evt_a,),
+             user=evt4, settlement="on")
+    r.check("evt_buy_started", rows[0][0] == "event_started", str(rows))
+    rows = q("SELECT complete_event(%s)", (evt_a,), user=evt2)
+    r.check("evt_complete_not_org", rows[0][0] == "forbidden", str(rows))
+    rows = q("SELECT complete_event(%s)", (evt_a,), user=evt1)
+    r.check("evt_complete_no_gate", rows[0][0] == "forbidden", str(rows))
+    rows = q("SELECT complete_event(%s)", (evt_a,),
+             user=evt1, settlement="on")
+    r.check("evt_completed_a", rows[0][0] == "completed", str(rows))
+    # A hold parks value without a ledger entry — the ledger moves only
+    # when _event_pay_held posts the paired transfer entries. evt2's
+    # settled ticket debited 50,000; evt3's disputed ticket is still
+    # parked, so evt3's ledger has not moved.
+    r.check("evt_a_balances",
+            balance(wallets[evt1]) == 150_000
+            and balance(wallets[evt2]) == 450_000
+            and balance(wallets[evt3]) == 300_000,
+            f"{balance(wallets[evt1])} / {balance(wallets[evt2])}"
+            f" / {balance(wallets[evt3])}")
+    r.check("evt_a_disputed_survives",
+            scalar("SELECT state FROM event_tickets"
+                   " WHERE ticket_id = %s", (tick_a3,)) == "disputed")
+    rows = q("SELECT complete_event(%s)", (evt_a,),
+             user=evt1, settlement="on")
+    r.check("evt_complete_again", rows[0][0] == "illegal_state", str(rows))
+    # The moderated refund.
+    rows = q("SELECT resolve_event_ticket(%s, 'refund')", (tick_a3,),
+             user=evt1, settlement="on")
+    r.check("evt_resolve_not_mod", rows[0][0] == "forbidden", str(rows))
+    rows = q("SELECT resolve_event_ticket(%s, 'split')", (tick_a3,),
+             user=mod1, moderator="on", settlement="on")
+    r.check("evt_resolve_bad_decision",
+            rows[0][0] == "invalid_decision", str(rows))
+    rows = q("SELECT resolve_event_ticket(%s, 'refund')", (tick_a3,),
+             user=mod1, moderator="on", settlement="on")
+    r.check("evt_resolved_refund", rows[0][0] == "resolved", str(rows))
+    r.check("evt_a3_refunded",
+            scalar("SELECT state FROM event_tickets"
+                   " WHERE ticket_id = %s", (tick_a3,)) == "refunded")
+    r.check("evt_a3_balance",
+            balance(wallets[evt3]) == 300_000,
+            str(balance(wallets[evt3])))
+
+    # Flow D: a moderated release — the organizer is paid while the
+    # event is still open.
+    rows = q("SELECT outcome, event_id FROM create_event"
+             " ('Tech Meetup', 'meetup', 50000, 5,"
+             "  now() + interval '5 days')", (), user=evt1)
+    r.check("evt_created_d", rows[0][0] == "created", str(rows))
+    evt_d = str(rows[0][1])
+    rows = q("SELECT outcome, ticket_id FROM buy_ticket(%s)", (evt_d,),
+             user=evt2, settlement="on")
+    r.check("evt_bought_d2", rows[0][0] == "purchased", str(rows))
+    tick_d2 = str(rows[0][1])
+    rows = q("SELECT dispute_ticket(%s)", (tick_d2,), user=evt2)
+    r.check("evt_disputed_d2", rows[0][0] == "disputed", str(rows))
+    rows = q("SELECT resolve_event_ticket(%s, 'release')", (tick_d2,),
+             user=mod1, moderator="on", settlement="on")
+    r.check("evt_resolved_release", rows[0][0] == "resolved", str(rows))
+    r.check("evt_d2_settled",
+            scalar("SELECT state FROM event_tickets"
+                   " WHERE ticket_id = %s", (tick_d2,)) == "settled")
+    r.check("evt_d_balances",
+            balance(wallets[evt1]) == 200_000
+            and balance(wallets[evt2]) == 400_000,
+            f"{balance(wallets[evt1])} / {balance(wallets[evt2])}")
+
+    # Flow B: a capacity-of-one event sells out; the cancellation
+    # refunds the live ticket atomically.
+    rows = q("SELECT outcome, event_id FROM create_event"
+             " ('Cup Final', 'sports', 50000, 1,"
+             "  now() + interval '3 days')", (), user=evt5)
+    r.check("evt_created_b", rows[0][0] == "created", str(rows))
+    evt_b = str(rows[0][1])
+    rows = q("SELECT outcome, ticket_id FROM buy_ticket(%s)", (evt_b,),
+             user=evt3, settlement="on")
+    r.check("evt_bought_b3", rows[0][0] == "purchased", str(rows))
+    tick_b3 = str(rows[0][1])
+    rows = q("SELECT outcome FROM buy_ticket(%s)", (evt_b,),
+             user=evt4, settlement="on")
+    r.check("evt_buy_sold_out", rows[0][0] == "sold_out", str(rows))
+    rows = q("SELECT cancel_event(%s)", (evt_b,), user=evt3)
+    r.check("evt_cancel_not_org", rows[0][0] == "forbidden", str(rows))
+    rows = q("SELECT cancel_event(%s)", (evt_b,), user=evt5)
+    r.check("evt_cancel_no_gate", rows[0][0] == "forbidden", str(rows))
+    rows = q("SELECT cancel_event(%s)", (evt_b,),
+             user=evt5, settlement="on")
+    r.check("evt_cancelled_b", rows[0][0] == "cancelled", str(rows))
+    r.check("evt_b3_refunded",
+            scalar("SELECT state FROM event_tickets"
+                   " WHERE ticket_id = %s", (tick_b3,)) == "refunded")
+    r.check("evt_b3_balance",
+            balance(wallets[evt3]) == 300_000,
+            str(balance(wallets[evt3])))
+    rows = q("SELECT outcome FROM buy_ticket(%s)", (evt_b,),
+             user=evt4, settlement="on")
+    r.check("evt_buy_cancelled", rows[0][0] == "illegal_state", str(rows))
+    rows = q("SELECT cancel_event(%s)", (evt_b,),
+             user=evt5, settlement="on")
+    r.check("evt_cancel_twice", rows[0][0] == "illegal_state", str(rows))
+
+    # Flow C: the auto-cancel clock — an event still open 30 days after
+    # its start cancels with a full refund; the expirer refuses to run
+    # without the settlement gate.
+    rows = q("SELECT outcome, event_id FROM create_event"
+             " ('Book Club', 'other', 50000, 10,"
+             "  now() + interval '1 day')", (), user=evt1)
+    r.check("evt_created_c", rows[0][0] == "created", str(rows))
+    evt_c = str(rows[0][1])
+    rows = q("SELECT outcome, ticket_id FROM buy_ticket(%s)", (evt_c,),
+             user=evt4, settlement="on")
+    r.check("evt_bought_c4", rows[0][0] == "purchased", str(rows))
+    tick_c4 = str(rows[0][1])
+    conn.execute("SET session_replication_role = replica")
+    conn.execute("UPDATE event_listings"
+                 " SET starts_at = now() - interval '31 days'"
+                 " WHERE event_id = %s", (evt_c,))
+    conn.execute("SET session_replication_role = DEFAULT")
+    rows = q("SELECT outcome FROM buy_ticket(%s)", (evt_c,),
+             user=evt2, settlement="on")
+    r.check("evt_buy_c_started", rows[0][0] == "event_started", str(rows))
+    try:
+        q("SELECT expire_stale_events()")
+        r.check("evt_expirer_raise", False, "no exception")
+    except Exception as exc:  # noqa: BLE001 — the definer MUST raise
+        r.check("evt_expirer_raise", "AMD-EVT-06" in str(exc),
+                str(exc)[:200])
+    r.check("evt_expire_c",
+            scalar("SELECT expire_stale_events()", (),
+                   settlement="on") == 1)
+    r.check("evt_c_cancelled",
+            scalar("SELECT state FROM event_listings"
+                   " WHERE event_id = %s", (evt_c,)) == "cancelled")
+    r.check("evt_c4_refunded",
+            scalar("SELECT state FROM event_tickets"
+                   " WHERE ticket_id = %s", (tick_c4,)) == "refunded")
+    r.check("evt_c4_balance",
+            balance(wallets[evt4]) == 200_000,
+            str(balance(wallets[evt4])))
+
+    # AMD-EVT-01/03/06: append-only log, immutable terms, the one-time
+    # stamp, the DSAR surface, reconciliation and the default-on
+    # vertical.
+    try:
+        q("DELETE FROM event_log WHERE event_id = %s", (evt_a,))
+        r.check("evt_log_guard", False, "no exception")
+    except Exception as exc:  # noqa: BLE001 — the guard MUST raise
+        r.check("evt_log_guard", "AMD-EVT-06" in str(exc),
+                str(exc)[:200])
+    try:
+        q("UPDATE event_listings SET title = 'x' WHERE event_id = %s",
+          (evt_a,))
+        r.check("evt_terms_immutable", False, "no exception")
+    except Exception as exc:  # noqa: BLE001 — the guard MUST raise
+        r.check("evt_terms_immutable", "AMD-EVT-01" in str(exc),
+                str(exc)[:200])
+    try:
+        q("UPDATE event_tickets SET checked_in_at = now()"
+          " WHERE ticket_id = %s", (tick_a3,))
+        r.check("evt_stamp_once", False, "no exception")
+    except Exception as exc:  # noqa: BLE001 — the guard MUST raise
+        r.check("evt_stamp_once", "AMD-EVT-03" in str(exc),
+                str(exc)[:200])
+    exp_evt = scalar("SELECT dsar_export(%s)", (evt1,), user=evt1)
+    r.check("evt_dsar_export",
+            exp_evt is not None and "events" in exp_evt
+            and any(e["role"] == "organizer"
+                    and e["ticketPriceMinor"] == 50000
+                    and e["title"] == "Jazz Night"
+                    and len(e["tickets"]) == 2
+                    for e in exp_evt["events"])
+            and all(k in exp_evt for k in (
+                "estates", "savings", "lending", "insurance",
+                "onboardingApplications", "whatsapp")),
+            str(exp_evt)[:200])
+    rec_evt = scalar("SELECT wallet_reconciliation()", (),
+                     user=mod1, moderator="on")
+    r.check("evt_reconciliation_keys",
+            rec_evt is not None
+            and all(k in rec_evt for k in (
+                "openEventDisputes", "oldestEventDisputeSeconds",
+                "stuckEventTickets"))
+            and rec_evt["openEventDisputes"] == 0
+            and rec_evt["stuckEventTickets"] == 0,
+            str(rec_evt)[:200])
+    r.check("evt_vertical_default_on",
+            scalar("SELECT vertical_enabled('events')", (),
+                   user=evt5) is True)
+    # created, purchased x2, checked_in, disputed, settled, completed,
+    # refund-resolved.
+    r.check("evt_log_recorded",
+            scalar("SELECT count(*) FROM event_log"
+                   " WHERE event_id = %s", (evt_a,)) == 8)
+    r.check("evt_final_zero_pending_holds",
+            scalar("SELECT count(*) FROM wallet_holds"
+                   " WHERE state = 'pending'") == 0)
+
     # ------------------------- phase 9: reconciliation + guards + ledger ---
     rec = scalar("SELECT wallet_reconciliation()", (),
                  user=mod1, moderator="on")

@@ -6475,6 +6475,229 @@ paths:
         "404": { description: Unknown claim. }
         "409": { description: The claim is not disputed. }
         "503": { description: Wallet rail disabled. }
+  /v1/events:
+    post:
+      summary: List a ticketed event (AMD-EVT-01)
+      description: >-
+        Ticketed gatherings: the caller lists an event — a title
+        (1..120 characters, the only free text on an event), a category
+        (concert, meetup, sports, theatre, conference, other), a ticket
+        price (1..5,000,000 minor units NGN), a capacity (1..10,000)
+        and a start (never in the past, at most 365 days out). No value
+        moves — the caller must be KYC-verified; the definer re-proves
+        the standing at use. Events are all-ages: no adult gate.
+      parameters: [{ $ref: "#/components/parameters/IdempotencyKey" }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [title, category, ticketPriceMinor, capacity, startsAt]
+              additionalProperties: false
+              properties:
+                title:
+                  type: string
+                  minLength: 1
+                  maxLength: 120
+                category:
+                  type: string
+                  enum: [concert, meetup, sports, theatre, conference, other]
+                ticketPriceMinor:
+                  type: integer
+                  minimum: 1
+                  maximum: 5000000
+                capacity:
+                  type: integer
+                  minimum: 1
+                  maximum: 10000
+                startsAt:
+                  type: string
+                  format: date-time
+      responses:
+        "201": { description: Created; returns the event id. }
+        "400": { description: Invalid body. }
+        "403": { description: KYC required. }
+        "422": { description: Invalid title, category, price, capacity or start. }
+  /v1/events/open:
+    get:
+      summary: Browse open events (AMD-EVT-01)
+      description: >-
+        Open listings, soonest first — the box-office surface. RLS
+        limits the read to listings in the open state.
+      responses:
+        "200": { description: Open events. }
+  /v1/events/mine:
+    get:
+      summary: List my events (AMD-EVT-01)
+      description: >-
+        The events the caller listed (as organizer), newest first. RLS
+        enforces it.
+      responses:
+        "200": { description: The caller's events. }
+  /v1/events/{eventId}:
+    get:
+      summary: Read one event (AMD-EVT-01/06)
+      description: >-
+        Open listings are previewable; everything else is
+        party-or-moderator. Returns the listing, its tickets and the
+        append-only event log, oldest first. A read outside the event
+        answers 404 — listing existence is never leaked.
+      parameters:
+        - name: eventId
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        "200": { description: The event, tickets and log. }
+        "404": { description: Unknown event, or the caller may not read it. }
+  /v1/events/{eventId}/cancel:
+    post:
+      summary: Cancel an event (AMD-EVT-04)
+      description: >-
+        Organizer-only, open events only. Every live ticket — held and
+        disputed alike — refunds in one atomic statement: a cancelled
+        event never leaves value stranded. Settlement-gated.
+      parameters:
+        - name: eventId
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+        - { $ref: "#/components/parameters/IdempotencyKey" }
+      responses:
+        "200": { description: Cancelled; all live tickets refunded. }
+        "403": { description: The caller is not the organizer. }
+        "404": { description: Unknown event. }
+        "409": { description: The event is not open. }
+        "503": { description: Wallet rail disabled. }
+  /v1/events/{eventId}/tickets:
+    post:
+      summary: Buy a ticket (AMD-EVT-02)
+      description: >-
+        The caller buys one ticket: the price moves into a wallet hold
+        as ticket escrow, placed in the same call — a ticket is never
+        half-bought. Sales close at the start; at most one live ticket
+        per attendee per event (a refunded ticket frees re-purchase); a
+        member never buys their own event; a block in either direction
+        refuses. The caller must be KYC-verified. Settlement-gated.
+      parameters:
+        - name: eventId
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+        - { $ref: "#/components/parameters/IdempotencyKey" }
+      responses:
+        "201": { description: Purchased; returns the ticket id. }
+        "403": { description: KYC required. }
+        "404": { description: Unknown event. }
+        "409": { description: Not open, already started, sold out, self-purchase, blocked, or the caller already holds a live ticket. }
+        "422": { description: Wallet unavailable or insufficient funds. }
+        "503": { description: Wallet rail disabled. }
+  /v1/events/tickets/mine:
+    get:
+      summary: List my tickets (AMD-EVT-02)
+      description: >-
+        The tickets the caller holds (as attendee), newest first. RLS
+        enforces it.
+      responses:
+        "200": { description: The caller's tickets. }
+  /v1/events/tickets/{ticketId}/check-in:
+    post:
+      summary: Check an attendee in (AMD-EVT-03)
+      description: >-
+        Organizer-only over a held ticket: stamps the door — once, and
+        only while held. Always available, deliberately NOT
+        settlement-gated; the stamp never moves value and never blocks
+        a refund.
+      parameters:
+        - name: ticketId
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+        - { $ref: "#/components/parameters/IdempotencyKey" }
+      responses:
+        "200": { description: Checked in. }
+        "403": { description: The caller is not the organizer. }
+        "404": { description: Unknown ticket. }
+        "409": { description: Not held, or already checked in. }
+  /v1/events/tickets/{ticketId}/dispute:
+    post:
+      summary: Dispute a ticket (AMD-EVT-05)
+      description: >-
+        The attendee escalates their own held ticket — always
+        available, deliberately NOT settlement-gated. The escrow stays
+        parked; moderation resolves.
+      parameters:
+        - name: ticketId
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+        - { $ref: "#/components/parameters/IdempotencyKey" }
+      responses:
+        "200": { description: Disputed. }
+        "403": { description: The caller is not the attendee. }
+        "404": { description: Unknown ticket. }
+        "409": { description: The ticket is not held. }
+  /v1/events/{eventId}/complete:
+    post:
+      summary: Complete an event (AMD-EVT-04)
+      description: >-
+        Organizer-only, after the start: every HELD ticket pays out to
+        the organizer in one atomic statement; disputed tickets stay
+        put for moderation. Settlement-gated.
+      parameters:
+        - name: eventId
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+        - { $ref: "#/components/parameters/IdempotencyKey" }
+      responses:
+        "200": { description: Completed; held tickets paid out. }
+        "403": { description: The caller is not the organizer. }
+        "404": { description: Unknown event. }
+        "409": { description: Not open, or the event has not started. }
+        "503": { description: Wallet rail disabled. }
+  /v1/moderation/events/disputed:
+    get:
+      summary: Events dispute queue (AMD-EVT-05)
+      description: >-
+        Moderator-only. Disputed tickets with their events, oldest
+        first — the same queue wallet_reconciliation counts.
+      responses:
+        "200": { description: Disputed tickets. }
+        "403": { description: Moderator role required. }
+  /v1/moderation/events/tickets/{ticketId}/resolve:
+    post:
+      summary: Resolve a ticket dispute (AMD-EVT-05)
+      description: >-
+        Moderator-only, settlement-gated. "refund" voids the escrow
+        back to the attendee; "release" pays it to the organizer.
+        Audited.
+      parameters:
+        - name: ticketId
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+        - { $ref: "#/components/parameters/IdempotencyKey" }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [decision]
+              additionalProperties: false
+              properties:
+                decision:
+                  type: string
+                  enum: [refund, release]
+      responses:
+        "200": { description: Resolved. }
+        "400": { description: Invalid decision. }
+        "403": { description: Moderator role required. }
+        "404": { description: Unknown ticket. }
+        "409": { description: The ticket is not disputed. }
+        "503": { description: Wallet rail disabled. }
   /v1/account/onboarding:
     get:
       summary: Consumer onboarding stepper (AMD-ONB-06)

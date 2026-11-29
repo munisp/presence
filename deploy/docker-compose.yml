@@ -77,6 +77,7 @@ services:
       - ../db/migrations/0043_estates.sql:/docker-entrypoint-initdb.d/45_estates.sql:ro
       - ../db/migrations/0044_lending.sql:/docker-entrypoint-initdb.d/46_lending.sql:ro
       - ../db/migrations/0045_insurance.sql:/docker-entrypoint-initdb.d/47_insurance.sql:ro
+      - ../db/migrations/0046_events.sql:/docker-entrypoint-initdb.d/48_events.sql:ro
       - ../deploy/keycloak/init.sql:/docker-entrypoint-initdb.d/00_keycloak.sql:ro
       - ../deploy/postgres/initdb/zz_backup_access.sh:/docker-entrypoint-initdb.d/zz_backup_access.sh:ro
       - pgdata:/var/lib/postgresql/data

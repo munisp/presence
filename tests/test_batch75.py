@@ -538,23 +538,23 @@ def test_openapi_post_windows():
     # The b59/b60 windows keep their counts; the escrow→components window
     # grew to 29 with batch 70, then by exactly the seven batch-72 savings
     # POSTs, the nineteen batch-73 estates POSTs, the eight batch-74
-    # lending POSTs and the eight batch-75 insurance POSTs
-    # (36 -> 55 -> 63 -> 71).
+    # lending POSTs, the eight batch-75 insurance POSTs and the seven
+    # batch-76 events POSTs (36 -> 55 -> 63 -> 71 -> 78).
     bond = OPENAPI.index("/v1/presence/bond:")
     dating = OPENAPI.index("/v1/dating/preferences:")
     esc = OPENAPI.index("/v1/moderation/escrow-resolutions:")
     comps = OPENAPI.index("components:")
     assert len(re.findall(r"\n    post:", OPENAPI[bond:dating])) == 18
     assert len(re.findall(r"\n    post:", OPENAPI[dating:esc])) == 10
-    assert len(re.findall(r"\n    post:", OPENAPI[esc:comps])) == 71
+    assert len(re.findall(r"\n    post:", OPENAPI[esc:comps])) == 78
 
 
 def test_every_insurance_openapi_post_declares_idempotency():
     # The insurance block lands between the batch-74 lending block and
-    # the batch-62 onboarding paths; the window ends at the first
-    # onboarding path.
+    # the batch-76 events block; the window ends at the first events
+    # path.
     start = OPENAPI.index("  /v1/insurance/requests:")
-    section = OPENAPI[start:OPENAPI.index("  /v1/account/onboarding:",
+    section = OPENAPI[start:OPENAPI.index("  /v1/events:",
                                           start)]
     posts = [m.start() for m in re.finditer(r"\n    post:", section)]
     assert len(posts) == 8  # create, cancel, underwrite, file, accept,

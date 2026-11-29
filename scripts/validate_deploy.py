@@ -1731,6 +1731,36 @@ def main() -> int:
         and (ROOT / "tests" / "test_batch75.py").exists(),
     )
 
+    # ---------------------------------------------------- batch 76 --------
+    evt_mig_path = ROOT / "db" / "migrations" / "0046_events.sql"
+    evt_mig_src = evt_mig_path.read_text() if evt_mig_path.exists() else ""
+    check(
+        "AMD-EVT-01..06 ticketed gatherings: listings, ticket escrow, door, clocks",
+        all(anchor in evt_mig_src for anchor in (
+            "CREATE TABLE event_listings (",
+            "CREATE TABLE event_tickets (",
+            "CREATE TABLE event_log (",
+            "CREATE OR REPLACE FUNCTION buy_ticket(",
+            "CREATE OR REPLACE FUNCTION check_in_ticket(",
+            "CREATE OR REPLACE FUNCTION complete_event(",
+            "CREATE OR REPLACE FUNCTION resolve_event_ticket(",
+            "'openEventDisputes'",
+        )),
+    )
+    check(
+        "batch-76 migration rides both initdb mounts as 48",
+        "=db/migrations/0046_events.sql" in k8s_readme_src
+        and "/docker-entrypoint-initdb.d/48_events.sql:ro"
+        in compose_src,
+    )
+    check(
+        "batch-76 docs + tests: addendum AMD-EVT, OpenAPI events block, pytest mirror",
+        "AMD-EVT-04" in (ROOT / "docs" / "spec" / "srs-addendum-001.md").read_text()
+        and "/v1/events:"
+        in (ROOT / "docs" / "api" / "openapi.yaml").read_text()
+        and (ROOT / "tests" / "test_batch76.py").exists(),
+    )
+
     print()
     if failures:
         print(f"{len(failures)} check(s) FAILED")
